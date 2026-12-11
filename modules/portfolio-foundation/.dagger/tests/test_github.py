@@ -902,6 +902,62 @@ def test_should_follow_official_link_pagination_to_green_check() -> None:
     assert evidence.commit_sha == SHA
 
 
+def test_should_follow_repository_id_pagination_to_green_check() -> None:
+    # GitHub canonicalizes the check-runs `Link` header to the repository numeric ID
+    # (/repositories/{id}/...) rather than /repos/{owner}/{name}/..., which the
+    # read-only contract must still accept without weakening the sequence checks.
+    repo, branch, checks, workflow = _targets()
+    second = ApiTarget(
+        f"/repositories/1124893766/commits/{SHA}/check-runs?filter=all&per_page=100&page=2"
+    )
+    link = f'<https://api.github.com{second.value}>; rel="next"'
+    api = FakeApi(
+        {
+            repo: HttpPage(_repository_payload()),
+            branch: HttpPage(_branch_payload()),
+            checks: HttpPage(
+                _checks_payload(
+                    _check_payload(check_id=122, status="in_progress", conclusion=None),
+                    total_count=2,
+                ),
+                link,
+            ),
+            second: HttpPage(
+                _checks_payload(
+                    _check_payload(
+                        started_at="2026-08-27T00:01:02Z",
+                        completed_at="2026-08-27T00:01:03Z",
+                    ),
+                    total_count=2,
+                )
+            ),
+            _job_target(122): HttpPage(
+                _job_payload(job_id=122, status="in_progress", conclusion=None)
+            ),
+            _job_target(): HttpPage(
+                _job_payload(
+                    run_attempt=2,
+                    started_at="2026-08-27T00:01:02Z",
+                )
+            ),
+            workflow: HttpPage(_workflow_payload()),
+            _attempt_target(2): HttpPage(
+                _workflow_payload(
+                    run_attempt=2,
+                    run_started_at="2026-08-27T00:01:01Z",
+                    updated_at="2026-08-27T00:01:04Z",
+                )
+            ),
+        }
+    )
+
+    # When
+    evidence = asyncio.run(resolve_green_main_from_api(api, REPOSITORY))
+
+    # Then
+    assert evidence.commit_sha == SHA
+
+
 @pytest.mark.parametrize("second_total", (3, 2))
 def test_should_reject_inconsistent_or_duplicate_check_pages(second_total: int) -> None:
     # Given

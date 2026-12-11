@@ -41,6 +41,9 @@ RETRY_DELAY_SECONDS: Final = 0.25
 WORKFLOW_EVENT: Final = "push"
 WORKFLOW_NAME: Final = "Dagger"
 WORKFLOW_PATH: Final = ".github/workflows/dagger.yml"
+REPO_ALIAS_PREFIX: Final = re.compile(
+    r"^/(?:repos/[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]+|repositories/[0-9]+)"
+)
 TARGET_PATTERN: Final = re.compile(
     r"/repos/[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]+(?:"
     r"|/branches/main"
@@ -50,6 +53,7 @@ TARGET_PATTERN: Final = re.compile(
     r"|/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*"
     r"|/compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}"
     r")"
+    r"|/repositories/[0-9]+/commits/[0-9a-f]{40}/check-runs\?filter=all&per_page=100&page=[1-9][0-9]*"
 )
 NEXT_LINK_PATTERN: Final = re.compile(r'<([^>]+)>;\s*rel="next"')
 DETAILS_PATTERN: Final = re.compile(
@@ -811,7 +815,10 @@ def _page_identity(target: ApiTarget) -> tuple[str, int]:
         raise GitHubPolicyError("GitHub pagination query differs")
     if query["filter"] != ["all"] or query["per_page"] != [str(PAGE_SIZE)]:
         raise GitHubPolicyError("GitHub pagination policy differs")
-    return parsed.path, int(query["page"][0])
+    # GitHub canonicalizes check-run pagination `Link` headers to the repository numeric ID
+    # (/repositories/{id}/...), so compare the resource identity (commit + endpoint)
+    # independent of whether the repo is addressed by owner/name or by numeric ID.
+    return REPO_ALIAS_PREFIX.sub("", parsed.path), int(query["page"][0])
 
 
 async def _attempt_contexts(
