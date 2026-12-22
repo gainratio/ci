@@ -23,6 +23,7 @@ from ci.fleet_policy import (
     DaggerDependency,
     DeploymentEnvironment,
     PendingCheck,
+    PendingWorkflowRun,
     PinAncestry,
     Protection,
     RepositorySnapshot,
@@ -39,6 +40,7 @@ MODULE_PREFIXES: Final = (".dagger/src/", "dagger/src/")
 HTTP_OK: Final = 200
 HTTP_NOT_FOUND: Final = 404
 CHECK_PAGE_SIZE: Final = 100
+WORKFLOW_RUN_PAGE_SIZE: Final = 100
 # API reads only (pin ancestry compares). Pins under either allowed owner resolve to this one
 # repository, which now lives under the gainratio org.
 CENTRAL_REPOSITORY: Final = "repos/gainratio/ci"
@@ -140,6 +142,7 @@ class SnapshotParts:
     evidence: SourceEvidence
     protection: Protection
     checks: CheckRunsPayload
+    workflow_runs: WorkflowRunsPayload
     codeql: CodeqlPayload
     environments: tuple[DeploymentEnvironment, ...]
     repository_secrets: tuple[str, ...]
@@ -353,7 +356,7 @@ class AppPayload:
     slug: str
 
 
-CheckStatus = Literal["queued", "in_progress", "completed", "waiting", "requested", "pending"]
+RunStatus = Literal["queued", "in_progress", "completed", "waiting", "requested", "pending"]
 
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
@@ -362,7 +365,7 @@ class CheckPayload:
 
     name: str
     head_sha: str
-    status: CheckStatus
+    status: RunStatus
     conclusion: str | None
     app: AppPayload
 
@@ -403,6 +406,22 @@ class CheckRunsPayload:
 
     total_count: int
     check_runs: tuple[CheckPayload, ...]
+
+
+@validated_dataclass(config=BOUNDARY_CONFIG)
+class WorkflowRunPayload:
+    """One exact-commit GitHub Actions workflow run and its current status."""
+
+    head_sha: str
+    status: RunStatus
+
+
+@validated_dataclass(config=BOUNDARY_CONFIG)
+class WorkflowRunsPayload:
+    """One complete page of exact-commit workflow runs."""
+
+    total_count: int
+    workflow_runs: tuple[WorkflowRunPayload, ...]
 
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
@@ -480,18 +499,27 @@ def read_snapshot_parts(
     """Read non-source evidence and assemble immutable snapshot parts."""
     protection = read_protection(transport, base)
     checks = read_checks(transport, base, evidence.sha)
-    previous = read_previous_main(transport, base, evidence.sha, checks)
+    workflow_runs = read_workflow_runs(transport, base, evidence.sha)
+    previous = read_previous_main(transport, base, evidence.sha, checks, workflow_runs)
     codeql = read_model(transport, f"{base}/code-scanning/default-setup", CodeqlPayload)
     environments = read_environments(transport, base)
     secrets = read_secret_names(transport, f"{base}/actions/secrets?per_page=100")
-    return SnapshotParts(evidence, protection, checks, codeql, environments, secrets, previous)
+    return SnapshotParts(
+        evidence, protection, checks, workflow_runs, codeql, environments, secrets, previous
+    )
 
 
 def read_previous_main(
-    transport: GitHubTransport, base: str, sha: str, checks: CheckRunsPayload
+    transport: GitHubTransport,
+    base: str,
+    sha: str,
+    checks: CheckRunsPayload,
+    workflow_runs: WorkflowRunsPayload,
 ) -> PreviousMain:
-    """Read first-parent completed checks only when an exact-main check is unfinished."""
-    if all(item.status == "completed" for item in checks.check_runs):
+    """Read first-parent checks when exact-main integration evidence is still settling."""
+    if all(item.status == "completed" for item in checks.check_runs) and not (
+        build_pending_workflow_runs(workflow_runs, sha)
+    ):
         return PreviousMain()
     commit = read_model(transport, f"{base}/commits/{sha}", CommitParentsPayload)
     if not commit.parents:
@@ -560,6 +588,7 @@ def required_scope(path: str) -> str:
         return "Environments:read"
     scopes = (
         ("/actions/secrets", "Secrets:read"),
+        ("/actions/runs", "Actions:read"),
         ("/environments", "Actions:read"),
         ("/protection", "Administration:read"),
         ("/code-scanning/default-setup", "Administration:read"),
@@ -822,6 +851,27 @@ def read_checks(transport: GitHubTransport, base: str, sha: str) -> CheckRunsPay
     return CheckRunsPayload(total_count=total, check_runs=tuple(runs))
 
 
+def read_workflow_runs(transport: GitHubTransport, base: str, sha: str) -> WorkflowRunsPayload:
+    """Read every exact-main workflow-run page and prove the complete set.
+
+    A queued or in-progress run proves GitHub Actions is still settling the exact
+    main even when the required context's check run has not been created yet.
+    """
+    endpoint = f"{base}/actions/runs?head_sha={sha}&per_page={WORKFLOW_RUN_PAGE_SIZE}"
+    first = read_model(transport, f"{endpoint}&page=1", WorkflowRunsPayload)
+    total = first.total_count
+    runs = list(first.workflow_runs)
+    pages = max(1, (total + WORKFLOW_RUN_PAGE_SIZE - 1) // WORKFLOW_RUN_PAGE_SIZE)
+    for page in range(2, pages + 1):
+        batch = read_model(transport, f"{endpoint}&page={page}", WorkflowRunsPayload)
+        if batch.total_count != total:
+            raise FleetAccessError(f"inconsistent authoritative workflow runs for {base}@{sha}")
+        runs.extend(batch.workflow_runs)
+    if len(runs) != total:
+        raise FleetAccessError(f"incomplete authoritative workflow runs for {base}@{sha}")
+    return WorkflowRunsPayload(total_count=total, workflow_runs=tuple(runs))
+
+
 def read_environments(transport: GitHubTransport, base: str) -> tuple[DeploymentEnvironment, ...]:
     """Read every environment, branch policy, and secret name."""
     path = f"{base}/environments?per_page=100"
@@ -897,6 +947,7 @@ def create_snapshot(parts: SnapshotParts, projection: SnapshotProjection) -> Rep
         repository_secret_names=parts.repository_secrets,
         pin_ancestry=evidence.ancestry,
         pending_check_runs=build_pending_check_runs(parts.checks),
+        pending_workflow_runs=build_pending_workflow_runs(parts.workflow_runs, evidence.sha),
         previous_main_sha=parts.previous.sha,
         previous_check_runs=parts.previous.runs,
     )
@@ -953,6 +1004,17 @@ def build_pending_check_runs(checks: CheckRunsPayload) -> tuple[PendingCheck, ..
         PendingCheck(name=item.name, app_id=item.app.id, head_sha=item.head_sha)
         for item in checks.check_runs
         if item.status != "completed"
+    )
+
+
+def build_pending_workflow_runs(
+    workflow_runs: WorkflowRunsPayload, sha: str
+) -> tuple[PendingWorkflowRun, ...]:
+    """Keep only exact-commit workflow runs that are still queued or in progress."""
+    return tuple(
+        PendingWorkflowRun(head_sha=item.head_sha)
+        for item in workflow_runs.workflow_runs
+        if item.status != "completed" and item.head_sha == sha
     )
 
 

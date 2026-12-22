@@ -394,6 +394,7 @@ def test_should_reject_plaintext_typescript_secret_boundary() -> None:
 def test_should_name_checks_and_contents_read_scopes() -> None:
     # Given / When / Then
     assert required_scope("repos/o/r/commits/x/check-runs") == "Checks:read"
+    assert required_scope("repos/o/r/actions/runs?head_sha=x") == "Actions:read"
     assert required_scope("repos/o/r/contents/file") == "Contents:read"
 
 

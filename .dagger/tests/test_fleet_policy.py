@@ -14,6 +14,7 @@ from ci.fleet_policy import (
     DeploymentEnvironment,
     JobScope,
     PendingCheck,
+    PendingWorkflowRun,
     PinAncestry,
     PolicyFinding,
     Protection,
@@ -475,6 +476,7 @@ PARENT = "c" * 40
 GREEN = CheckRun(name="Dagger", app_id=15368, head_sha=SHA, conclusion="success")
 RED = CheckRun(name="Dagger", app_id=15368, head_sha=SHA, conclusion="failure")
 RUNNING = PendingCheck(name="Dagger", app_id=15368, head_sha=SHA)
+PENDING_WORKFLOW_RUN = PendingWorkflowRun(head_sha=SHA)
 PARENT_GREEN = CheckRun(name="Dagger", app_id=15368, head_sha=PARENT, conclusion="success")
 PARENT_RED = CheckRun(name="Dagger", app_id=15368, head_sha=PARENT, conclusion="failure")
 
@@ -483,11 +485,13 @@ def _integration(
     runs: tuple[CheckRun, ...],
     pending: tuple[PendingCheck, ...],
     previous: tuple[CheckRun, ...] = (),
+    pending_workflow: tuple[PendingWorkflowRun, ...] = (),
 ) -> tuple[str, ...]:
     snapshot = replace(
         _snapshot(INGRESS),
         check_runs=runs,
         pending_check_runs=pending,
+        pending_workflow_runs=pending_workflow,
         previous_main_sha=PARENT if previous else None,
         previous_check_runs=previous,
     )
@@ -501,6 +505,44 @@ def test_should_fall_back_to_green_previous_main_while_exact_main_runs() -> None
 
     # Then the race is judged on the latest completed main, which is green
     assert codes == ()
+
+
+def test_should_fall_back_when_workflow_run_precedes_its_required_check_run() -> None:
+    # Given the peer workflow runs on exact main but its Dagger check is not materialised yet
+    # When exact-main integration is evaluated with a green previous main
+    codes = _integration((), (), (PARENT_GREEN,), (PENDING_WORKFLOW_RUN,))
+
+    # Then the still-settling workflow run is judged on the latest completed main
+    assert codes == ()
+
+
+def test_should_report_pending_workflow_run_with_no_green_fallback() -> None:
+    # Given a workflow run is pending on exact main with no completed previous main
+    # When / Then pending evidence alone fails closed
+    assert _integration((), (), (), (PENDING_WORKFLOW_RUN,)) == ("main-integration",)
+
+
+def test_should_report_pending_workflow_run_with_red_previous_main() -> None:
+    # Given the pending workflow run's completed fallback is red
+    # When / Then the red completed main is still reported
+    assert _integration((), (), (PARENT_RED,), (PENDING_WORKFLOW_RUN,)) == ("main-integration",)
+
+
+def test_should_not_hide_completed_exact_main_failure_behind_pending_workflow_run() -> None:
+    # Given exact main has a completed red Dagger check and a pending workflow run
+    # When exact-main integration is evaluated with a green previous main
+    codes = _integration((RED,), (), (PARENT_GREEN,), (PENDING_WORKFLOW_RUN,))
+
+    # Then the completed failure is never hidden by pending workflow work
+    assert codes == ("main-integration",)
+
+
+def test_should_ignore_pending_workflow_run_for_another_commit() -> None:
+    # Given pending workflow evidence belongs to a different commit
+    # When / Then it cannot defer the missing exact-main integration
+    assert _integration((), (), (PARENT_GREEN,), (PendingWorkflowRun(head_sha="d" * 40),)) == (
+        "main-integration",
+    )
 
 
 def test_should_report_red_previous_main_while_exact_main_runs() -> None:
