@@ -193,13 +193,16 @@ def test_should_pin_every_base_image_by_digest() -> None:
 def test_should_give_zizmor_explicit_workflow_inputs() -> None:
     # Given Zizmor's Dagger adapter
     adapter = inspect.getsource(Ci._zizmor)
+    compact = " ".join(adapter.split())
 
     # When its audit inputs are inspected
-    required_inputs = ("../.github/workflows", "../.github/dependabot.yml")
+    assert "../.github/workflows" in adapter
 
-    # Then collection cannot silently depend on repository-root discovery
-    assert all(path in adapter for path in required_inputs)
-    assert '"--min-severity", "medium"' in " ".join(adapter.split())
+    # Then collection cannot silently depend on repository-root discovery, and
+    # the deleted scheduled-update config is passed only when one is present.
+    assert "if [ -f .github/dependabot.yml ]; then" in compact
+    assert 'set -- "$@" ../.github/dependabot.yml' in compact
+    assert "--min-severity medium" in compact
 
 
 def test_should_not_require_generated_sdk_inside_explicit_source() -> None:
@@ -471,7 +474,7 @@ def _assert_graph_lanes(operations: list[tuple[object, ...]], token: dagger.Secr
     assert ("secret", "GH_TOKEN", token) in operations
     assert any("gate" in command for command in commands)
     assert any("audit" in command for command in commands)
-    assert any("zizmor" in command for command in commands)
+    assert any("zizmor" in " ".join(command) for command in commands)
 
 
 def _assert_fleet_commands(operations: list[tuple[object, ...]]) -> None:
