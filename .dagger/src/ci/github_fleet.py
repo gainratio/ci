@@ -38,6 +38,7 @@ WORKFLOW_PREFIX: Final = ".github/workflows/"
 MODULE_PREFIXES: Final = (".dagger/src/", "dagger/src/")
 HTTP_OK: Final = 200
 HTTP_NOT_FOUND: Final = 404
+CHECK_PAGE_SIZE: Final = 100
 # API reads only (pin ancestry compares). Pins under either allowed owner resolve to this one
 # repository, which now lives under the gainratio org.
 CENTRAL_REPOSITORY: Final = "repos/gainratio/ci"
@@ -805,12 +806,20 @@ def build_required_checks(checks: tuple[RequiredCheckPayload, ...]) -> tuple[Req
 
 
 def read_checks(transport: GitHubTransport, base: str, sha: str) -> CheckRunsPayload:
-    """Read one complete exact-main check-run page."""
-    path = f"{base}/commits/{sha}/check-runs?per_page=100"
-    payload = read_model(transport, path, CheckRunsPayload)
-    if payload.total_count != len(payload.check_runs):
+    """Read every exact-main check-run page and prove the complete set."""
+    endpoint = f"{base}/commits/{sha}/check-runs?per_page={CHECK_PAGE_SIZE}"
+    first = read_model(transport, f"{endpoint}&page=1", CheckRunsPayload)
+    total = first.total_count
+    runs = list(first.check_runs)
+    pages = max(1, (total + CHECK_PAGE_SIZE - 1) // CHECK_PAGE_SIZE)
+    for page in range(2, pages + 1):
+        batch = read_model(transport, f"{endpoint}&page={page}", CheckRunsPayload)
+        if batch.total_count != total:
+            raise FleetAccessError(f"inconsistent authoritative check runs for {base}@{sha}")
+        runs.extend(batch.check_runs)
+    if len(runs) != total:
         raise FleetAccessError(f"incomplete authoritative check runs for {base}@{sha}")
-    return payload
+    return CheckRunsPayload(total_count=total, check_runs=tuple(runs))
 
 
 def read_environments(transport: GitHubTransport, base: str) -> tuple[DeploymentEnvironment, ...]:

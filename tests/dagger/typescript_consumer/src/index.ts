@@ -21,7 +21,7 @@ const ARTIFACT_NAME = "typescript-artifact.txt"
 const TRANSPORT_MARKERS = ["api.cloudflare.com", "api.github.com", "wrangler"]
 const PACKAGE_REPOSITORY = "gainratio/edge-proc"
 const PACKAGE_URL = "https://github.com/gainratio/edge-proc.git"
-const PACKAGE_SHA = "86216f19cf8217be3e6b0fa430103cb80f39047c"
+const PACKAGE_SHA = "ff2d59779051c0e433bb7baa465095db0e9b9043"
 const PACKAGE_PROJECT = "edge-proc"
 const PACKAGE_VERSION = "0.5.1"
 

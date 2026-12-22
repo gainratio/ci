@@ -131,7 +131,7 @@ def _responses() -> dict[str, HttpResponse]:
                 "allow_deletions": {"enabled": False},
             }
         ),
-        f"{base}/commits/{SHA}/check-runs?per_page=100": _json(
+        f"{base}/commits/{SHA}/check-runs?per_page=100&page=1": _json(
             {
                 "total_count": 2,
                 "check_runs": [
@@ -280,7 +280,7 @@ def test_should_preserve_unsupported_sdk_without_inventing_lock_metadata() -> No
 def test_should_parse_in_progress_checks_without_treating_them_as_green() -> None:
     # Given GitHub reports an in-progress exact-main check with no conclusion yet
     responses = _responses()
-    path = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100"
+    path = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=1"
     payload = json.loads(responses[path].body)
     payload["total_count"] = 3
     payload["check_runs"].append(
@@ -340,13 +340,69 @@ def test_should_fail_closed_when_tree_or_check_page_is_incomplete() -> None:
 def test_should_fail_closed_when_exact_check_page_omits_runs() -> None:
     # Given GitHub's exact-main check count exceeds the returned bounded page
     responses = _responses()
-    path = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100"
+    path = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=1"
     payload = json.loads(responses[path].body)
     payload["total_count"] += 1
     responses[path] = _json(payload)
 
     # When the repository reader cannot prove the complete check set
     with pytest.raises(FleetAccessError, match="incomplete authoritative check runs"):
+        read_repository(FakeTransport(responses), "gainratio", "example")
+
+
+def _check_run(name: str, app_id: int, slug: str) -> dict[str, object]:
+    return {
+        "name": name,
+        "head_sha": SHA,
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"id": app_id, "slug": slug},
+    }
+
+
+def test_should_read_every_exact_check_page_before_judging_required_context() -> None:
+    # Given exact main has more than one page of check runs and Dagger is on page 2
+    responses = _responses()
+    first = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=1"
+    second = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=2"
+    responses[first] = _json(
+        {
+            "total_count": 101,
+            "check_runs": [
+                _check_run("GitGuardian Security Checks", 123, "gitguardian") for _ in range(100)
+            ],
+        }
+    )
+    responses[second] = _json(
+        {"total_count": 101, "check_runs": [_check_run("Dagger", 15368, "github-actions")]}
+    )
+
+    # When the repository reader follows the authoritative count across pages
+    snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
+
+    # Then the required context from the final page is part of exact-main evidence
+    assert [run.name for run in snapshot.check_runs if run.name == "Dagger"] == ["Dagger"]
+
+
+def test_should_fail_closed_when_check_count_changes_between_pages() -> None:
+    # Given GitHub changes its reported total while the reader paginates check runs
+    responses = _responses()
+    first = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=1"
+    second = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=2"
+    responses[first] = _json(
+        {
+            "total_count": 101,
+            "check_runs": [
+                _check_run("GitGuardian Security Checks", 123, "gitguardian") for _ in range(100)
+            ],
+        }
+    )
+    responses[second] = _json(
+        {"total_count": 102, "check_runs": [_check_run("Dagger", 15368, "github-actions")]}
+    )
+
+    # When the repository reader cannot trust the page identities
+    with pytest.raises(FleetAccessError, match="inconsistent authoritative check runs"):
         read_repository(FakeTransport(responses), "gainratio", "example")
 
 
@@ -701,8 +757,8 @@ def test_should_fail_closed_when_compare_endpoint_errors() -> None:
 
 
 PARENT = "c" * 40
-CHECKS_PATH = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100"
-PARENT_CHECKS_PATH = f"repos/gainratio/example/commits/{PARENT}/check-runs?per_page=100"
+CHECKS_PATH = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=1"
+PARENT_CHECKS_PATH = f"repos/gainratio/example/commits/{PARENT}/check-runs?per_page=100&page=1"
 
 
 def _previous_main(conclusion: str) -> dict[str, HttpResponse]:
