@@ -246,17 +246,20 @@ class Ci:
         return self._repository().with_exec(command)
 
     def _zizmor(self, github_token: dagger.Secret) -> dagger.Container:
+        # The security-only policy leaves no scheduled Dependabot config in most
+        # repositories. Keep Zizmor's inputs explicit, and add that config only
+        # when the checkout actually carries one, rather than relying on its
+        # repository-root discovery.
         command = [
-            "uv",
-            "run",
-            "--directory",
-            ".dagger",
-            "zizmor",
-            "--pedantic",
-            "--min-severity",
-            "medium",
-            "../.github/workflows",
-            "../.github/dependabot.yml",
+            "sh",
+            "-eu",
+            "-c",
+            "set -- ../.github/workflows\n"
+            "if [ -f .github/dependabot.yml ]; then\n"
+            '  set -- "$@" ../.github/dependabot.yml\n'
+            "fi\n"
+            "exec uv run --directory .dagger zizmor --pedantic "
+            '--min-severity medium "$@"',
         ]
         base = self._repository().with_secret_variable("GH_TOKEN", github_token)
         return base.with_exec(command)
