@@ -150,11 +150,14 @@ This repository does not publish packages and its CI never dispatches a registry
 - Contents: read
 - Administration: read
 - Checks: read
+- Actions: read
 - Pull requests: read
 
 Administration read is required for effective branch protection and CodeQL default-setup
-metadata. Checks read is required for exact-SHA app-bound check evidence. The scanner stops
-with a permission-specific message when either is unavailable.
+metadata. Checks read is required for exact-SHA app-bound check evidence. Actions read is
+required to see a queued or in-progress exact-main workflow run before its required check run
+exists. The scanner stops with a permission-specific message when required read access is
+unavailable.
 
 Locally, `gh auth token` usually works for your own repos.
 

@@ -9,7 +9,7 @@ from urllib.request import Request
 
 import pytest
 
-from ci.fleet_policy import CheckApp, PendingCheck
+from ci.fleet_policy import CheckApp, PendingCheck, PendingWorkflowRun
 from ci.github_fleet import (
     FleetAccessError,
     GitHubHttpTransport,
@@ -150,6 +150,12 @@ def _responses() -> dict[str, HttpResponse]:
                         "app": {"id": 123, "slug": "gitguardian"},
                     },
                 ],
+            }
+        ),
+        f"{base}/actions/runs?head_sha={SHA}&per_page=100&page=1": _json(
+            {
+                "total_count": 1,
+                "workflow_runs": [{"head_sha": SHA, "status": "completed"}],
             }
         ),
         f"{base}/code-scanning/default-setup": _json({"state": "not-configured"}),
@@ -360,6 +366,10 @@ def _check_run(name: str, app_id: int, slug: str) -> dict[str, object]:
     }
 
 
+def _workflow_run(status: str, head_sha: str = SHA) -> dict[str, object]:
+    return {"head_sha": head_sha, "status": status}
+
+
 def test_should_read_every_exact_check_page_before_judging_required_context() -> None:
     # Given exact main has more than one page of check runs and Dagger is on page 2
     responses = _responses()
@@ -404,6 +414,91 @@ def test_should_fail_closed_when_check_count_changes_between_pages() -> None:
     # When the repository reader cannot trust the page identities
     with pytest.raises(FleetAccessError, match="inconsistent authoritative check runs"):
         read_repository(FakeTransport(responses), "gainratio", "example")
+
+
+def test_should_read_every_workflow_run_page_before_judging_pending_evidence() -> None:
+    # Given exact main has more than one page of workflow runs and the pending one is on page 2
+    responses = _responses()
+    first = f"repos/gainratio/example/actions/runs?head_sha={SHA}&per_page=100&page=1"
+    second = f"repos/gainratio/example/actions/runs?head_sha={SHA}&per_page=100&page=2"
+    responses[first] = _json(
+        {
+            "total_count": 101,
+            "workflow_runs": [_workflow_run("completed") for _ in range(100)],
+        }
+    )
+    responses[second] = _json({"total_count": 101, "workflow_runs": [_workflow_run("in_progress")]})
+    responses.update(_previous_main(conclusion="success"))
+
+    # When the repository reader follows the authoritative count across pages
+    snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
+
+    # Then the pending run from the final page is part of exact-main evidence
+    assert snapshot.pending_workflow_runs == (PendingWorkflowRun(head_sha=SHA),)
+    assert snapshot.previous_main_sha == PARENT
+
+
+def test_should_fail_closed_when_workflow_run_count_changes_between_pages() -> None:
+    # Given GitHub changes its reported total while the reader paginates workflow runs
+    responses = _responses()
+    first = f"repos/gainratio/example/actions/runs?head_sha={SHA}&per_page=100&page=1"
+    second = f"repos/gainratio/example/actions/runs?head_sha={SHA}&per_page=100&page=2"
+    responses[first] = _json(
+        {
+            "total_count": 101,
+            "workflow_runs": [_workflow_run("completed") for _ in range(100)],
+        }
+    )
+    responses[second] = _json({"total_count": 102, "workflow_runs": [_workflow_run("completed")]})
+
+    # When the repository reader cannot trust the page identities
+    # Then it stops instead of guessing the pending set
+    with pytest.raises(FleetAccessError, match="inconsistent authoritative workflow runs"):
+        read_repository(FakeTransport(responses), "gainratio", "example")
+
+
+def test_should_fail_closed_when_exact_workflow_run_page_omits_runs() -> None:
+    # Given GitHub's exact-commit workflow run count exceeds the returned bounded page
+    responses = _responses()
+    responses[WORKFLOW_RUNS_PATH] = _json(
+        {"total_count": 2, "workflow_runs": [_workflow_run("completed")]}
+    )
+
+    # When the reader cannot prove the complete workflow run set
+    # Then it stops before judging pending evidence
+    with pytest.raises(FleetAccessError, match="incomplete authoritative workflow runs"):
+        read_repository(FakeTransport(responses), "gainratio", "example")
+
+
+def test_should_fail_closed_when_workflow_run_status_is_unknown() -> None:
+    # Given GitHub reports a workflow run status outside its documented states
+    responses = _responses()
+    responses[WORKFLOW_RUNS_PATH] = _json(
+        {"total_count": 1, "workflow_runs": [_workflow_run("mystery")]}
+    )
+
+    # When the authoritative workflow evidence is validated
+    # Then the reader refuses to guess whether it is pending
+    with pytest.raises(FleetAccessError, match="invalid authoritative response"):
+        read_repository(FakeTransport(responses), "gainratio", "example")
+
+
+def test_should_ignore_pending_workflow_run_reported_for_another_commit() -> None:
+    # Given the exact-SHA query returns a pending run for a different commit
+    responses = _responses()
+    responses[WORKFLOW_RUNS_PATH] = _json(
+        {
+            "total_count": 1,
+            "workflow_runs": [_workflow_run("in_progress", head_sha="d" * 40)],
+        }
+    )
+
+    # When the reader assembles exact-main pending evidence
+    snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
+
+    # Then the foreign run cannot defer the exact-main integration or trigger fallback
+    assert snapshot.pending_workflow_runs == ()
+    assert snapshot.previous_main_sha is None
 
 
 def test_should_authenticate_exact_api_path_when_transport_reads_github() -> None:
@@ -759,6 +854,7 @@ def test_should_fail_closed_when_compare_endpoint_errors() -> None:
 PARENT = "c" * 40
 CHECKS_PATH = f"repos/gainratio/example/commits/{SHA}/check-runs?per_page=100&page=1"
 PARENT_CHECKS_PATH = f"repos/gainratio/example/commits/{PARENT}/check-runs?per_page=100&page=1"
+WORKFLOW_RUNS_PATH = f"repos/gainratio/example/actions/runs?head_sha={SHA}&per_page=100&page=1"
 
 
 def _previous_main(conclusion: str) -> dict[str, HttpResponse]:
@@ -828,12 +924,35 @@ def test_should_read_previous_main_checks_when_exact_main_is_running() -> None:
     assert [run.conclusion for run in snapshot.previous_check_runs] == ["success"]
 
 
+def test_should_read_previous_main_when_check_is_absent_but_workflow_run_is_pending() -> None:
+    # Given GitHub is running the peer workflow but has not created its check run yet
+    responses = _responses()
+    payload = json.loads(responses[CHECKS_PATH].body)
+    payload["check_runs"] = [item for item in payload["check_runs"] if item["name"] != "Dagger"]
+    payload["total_count"] = len(payload["check_runs"])
+    responses[CHECKS_PATH] = _json(payload)
+    responses[WORKFLOW_RUNS_PATH] = _json(
+        {"total_count": 1, "workflow_runs": [{"head_sha": SHA, "status": "in_progress"}]}
+    )
+    responses.update(_previous_main(conclusion="success"))
+
+    # When the reader assembles evidence
+    snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
+
+    # Then pending workflow evidence keeps the race settling and reads the green parent
+    assert snapshot.pending_check_runs == ()
+    assert snapshot.pending_workflow_runs == (PendingWorkflowRun(head_sha=SHA),)
+    assert snapshot.previous_main_sha == PARENT
+    assert [run.conclusion for run in snapshot.previous_check_runs] == ["success"]
+
+
 def test_should_skip_previous_main_read_when_exact_main_is_complete() -> None:
     # Given every exact-main check has completed (no parent fixtures exist)
     # When the reader assembles evidence
     snapshot = read_repository(FakeTransport(_responses()), "gainratio", "example")
 
     # Then no fallback evidence is read or invented
+    assert snapshot.pending_workflow_runs == ()
     assert snapshot.previous_main_sha is None
     assert snapshot.previous_check_runs == ()
 

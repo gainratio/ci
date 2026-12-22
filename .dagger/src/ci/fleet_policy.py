@@ -248,6 +248,13 @@ class PendingCheck:
 
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
+class PendingWorkflowRun:
+    """One exact-commit workflow run GitHub reports as queued or in progress."""
+
+    head_sha: str
+
+
+@validated_dataclass(config=BOUNDARY_CONFIG)
 class Protection:
     """Effective classic branch protection returned by GitHub."""
 
@@ -419,6 +426,7 @@ class RepositorySnapshot:
     repository_secret_names: tuple[str, ...] = Field(default_factory=tuple)
     pin_ancestry: tuple[PinAncestry, ...] = Field(default_factory=tuple)
     pending_check_runs: tuple[PendingCheck, ...] = Field(default_factory=tuple)
+    pending_workflow_runs: tuple[PendingWorkflowRun, ...] = Field(default_factory=tuple)
     previous_main_sha: str | None = None
     previous_check_runs: tuple[CheckRun, ...] = Field(default_factory=tuple)
 
@@ -2205,10 +2213,11 @@ def validate_integrations(
 ) -> tuple[PolicyFinding, ...]:
     """Require each protected context green from GitHub Actions on exact main.
 
-    When exact main's only evidence is a queued or in-progress run, the context is
-    judged on the most recent completed main (the first parent). A completed
-    non-success, an empty run list, or a pending run with no green completed
-    fallback is always a finding.
+    When exact main has no completed check yet but a queued or in-progress check or
+    workflow run proves the integration is still settling, the context is judged on
+    the most recent completed main (the first parent). A completed non-success, an
+    empty run list, or a pending run with no green completed fallback is always a
+    finding.
     """
     for context in expectation.required_contexts:
         if not integration_is_acceptable(snapshot, context):
@@ -2221,7 +2230,7 @@ def integration_is_acceptable(snapshot: RepositorySnapshot, context: str) -> boo
     completed = conclusions(snapshot.check_runs, context, snapshot.sha)
     if completed:
         return "success" in completed
-    if not has_pending_integration(snapshot, context):
+    if not (has_pending_integration(snapshot, context) or has_pending_workflow_run(snapshot)):
         return False
     return "success" in conclusions(
         snapshot.previous_check_runs, context, snapshot.previous_main_sha
@@ -2243,6 +2252,16 @@ def has_pending_integration(snapshot: RepositorySnapshot, context: str) -> bool:
         (run.name, run.app_id, run.head_sha) == (context, APP_ID, snapshot.sha)
         for run in snapshot.pending_check_runs
     )
+
+
+def has_pending_workflow_run(snapshot: RepositorySnapshot) -> bool:
+    """Return whether any exact-main workflow run is still queued or running.
+
+    GitHub can have a workflow run in progress before it materialises that run's
+    required check run. The workflow run is then the only evidence that the exact
+    main integration is still settling rather than missing.
+    """
+    return any(run.head_sha == snapshot.sha for run in snapshot.pending_workflow_runs)
 
 
 def validate_legacy(snapshot: RepositorySnapshot) -> tuple[PolicyFinding, ...]:
