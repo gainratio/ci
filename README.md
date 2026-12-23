@@ -12,8 +12,9 @@ means many copies drifting apart. This repo holds one copy, as Dagger modules ea
 installs at an exact commit.
 
 It also watches the other repos. Once a day it reads the `main` branch of each repo on its
-list from GitHub, and fails if a workflow runs anything outside Dagger, branch protection
-has drifted, a repo pins a module older than the minimum version allowed, or the latest
+list from GitHub, and fails if a workflow runs anything outside Dagger (except the reviewed
+host-engine lane), branch protection has drifted, a repo pins a module older than the minimum
+version allowed, or the latest
 `main` commit is not green. It also fails if a repo installs one of these modules but is
 missing from that list.
 
@@ -128,8 +129,10 @@ flowchart LR
     FL["dagger call fleet<br/>(gainratio/ci)"] -.->|"audits main, branch protection,<br/>and module pins daily"| R
 ```
 
-Every workflow in this repo and in the consumer repos does two things: check out the code,
-and call one Dagger function. All the real work happens in Dagger. `dagger call ci` runs
+Every workflow job in this repo and in the consumer repos checks out the code and calls one
+Dagger function, with one reviewed exception in this repo: the required `Dagger host engine`
+job runs tests that need the host Docker daemon or host Dagger CLI. All other work happens in
+Dagger. `dagger call ci` runs
 linting, strict type checks, tests with a 90% coverage floor, a dependency audit, workflow
 security scans, and a secret scan over the full Git history. It also builds two tiny consumer
 modules, one in Python and one in TypeScript, to prove the shared modules install and run

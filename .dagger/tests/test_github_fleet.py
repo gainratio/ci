@@ -3,19 +3,22 @@ from __future__ import annotations
 import base64
 import json
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import TracebackType
 from urllib.request import Request
 
 import pytest
 
+from ci.fleet import expectation_for, scan_repository
 from ci.fleet_policy import CheckApp, PendingCheck, PendingWorkflowRun
 from ci.github_fleet import (
+    RETRY_ATTEMPTS,
     FleetAccessError,
     GitHubHttpTransport,
     HttpResponse,
     OpenedResponse,
     read_repository,
+    retry_after_seconds,
 )
 
 SHA = "a" * 40
@@ -197,6 +200,7 @@ class FakeOpenedResponse:
 
     status: int
     body: bytes
+    headers: dict[str, str] = field(default_factory=dict)
 
     def read(self) -> bytes:
         return self.body
@@ -220,11 +224,28 @@ class RecordingOpener:
     response: FakeOpenedResponse
     authorization: str = ""
     url: str = ""
+    method: str = ""
 
     def open(self, request: Request) -> OpenedResponse:
         self.authorization = request.get_header("Authorization") or ""
         self.url = request.full_url
+        self.method = request.get_method()
         return self.response
+
+
+@dataclass
+class SequenceOpener:
+    """Return a scripted sequence of responses or transport failures."""
+
+    responses: list[FakeOpenedResponse | Exception]
+    requests: list[tuple[str, str]] = field(default_factory=list)
+
+    def open(self, request: Request) -> OpenedResponse:
+        self.requests.append((request.get_method(), request.full_url))
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 def test_should_build_exact_snapshot_when_authoritative_endpoints_are_complete() -> None:
@@ -513,6 +534,185 @@ def test_should_authenticate_exact_api_path_when_transport_reads_github() -> Non
     assert response == HttpResponse(status=200, body='{"sha":"abc"}')
     assert opener.authorization == "Bearer secret-token"
     assert opener.url == "https://api.github.com/repos/gainratio/example/commits/main"
+    assert opener.method == "GET"
+
+
+def test_should_retry_transient_reads_then_return_success() -> None:
+    # Given one transient 503 followed by an authoritative response
+    opener = SequenceOpener(
+        [
+            FakeOpenedResponse(503, b"{}"),
+            FakeOpenedResponse(200, b'{"sha":"abc"}'),
+        ]
+    )
+    slept: list[float] = []
+    transport = GitHubHttpTransport("secret-token", opener, sleep=slept.append, now=lambda: 1_000.0)
+
+    # When one GET crosses the transient failure
+    response = transport.get("repos/gainratio/example/commits/main")
+
+    # Then the same GET retried once with bounded backoff and no credential leak
+    assert response == HttpResponse(status=200, body='{"sha":"abc"}')
+    assert slept == [0.5]
+    assert [method for method, _ in opener.requests] == ["GET", "GET"]
+
+
+def test_should_retry_timed_out_reads_then_return_success() -> None:
+    # Given a transport timeout before the authoritative response
+    opener = SequenceOpener(
+        [
+            TimeoutError("timed out"),
+            FakeOpenedResponse(200, b'{"sha":"abc"}'),
+        ]
+    )
+    slept: list[float] = []
+    transport = GitHubHttpTransport("secret-token", opener, sleep=slept.append)
+
+    # When one GET times out and retries
+    response = transport.get("repos/gainratio/example/commits/main")
+
+    # Then it reaches the later success after one bounded wait
+    assert response.status == 200
+    assert slept == [0.5]
+    assert len(opener.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("response", "delay"),
+    [
+        (FakeOpenedResponse(500, b"{}"), 0.5),
+        (FakeOpenedResponse(503, b"{}"), 0.5),
+        (FakeOpenedResponse(408, b"{}"), 0.5),
+        (FakeOpenedResponse(429, b"{}", {"retry-after": "2"}), 2.0),
+        (FakeOpenedResponse(403, b"{}", {"retry-after": "3"}), 3.0),
+        (
+            FakeOpenedResponse(
+                403,
+                b"{}",
+                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1005"},
+            ),
+            5.0,
+        ),
+    ],
+)
+def test_should_retry_transient_statuses_and_respect_rate_limit_headers(
+    response: FakeOpenedResponse, delay: float
+) -> None:
+    # Given one transient or rate-limited response before success
+    opener = SequenceOpener([response, FakeOpenedResponse(200, b"{}")])
+    slept: list[float] = []
+    transport = GitHubHttpTransport("secret-token", opener, sleep=slept.append, now=lambda: 1_000.0)
+
+    # When the request is retried
+    result = transport.get("repos/gainratio/example/commits/main")
+
+    # Then the success returns and the reviewed backoff or header delay was honored
+    assert result.status == 200
+    assert slept == [delay]
+    assert len(opener.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        FakeOpenedResponse(404, b"{}"),
+        FakeOpenedResponse(403, b"{}"),
+    ],
+)
+def test_should_not_retry_deterministic_not_found_or_forbidden(
+    response: FakeOpenedResponse,
+) -> None:
+    # Given a deterministic client error with no rate-limit evidence
+    opener = SequenceOpener([response])
+    slept: list[float] = []
+    transport = GitHubHttpTransport("secret-token", opener, sleep=slept.append)
+
+    # When the response arrives
+    result = transport.get("repos/gainratio/example/commits/main")
+
+    # Then it fails closed immediately without sleeping or retrying
+    assert result.status == response.status
+    assert slept == []
+    assert len(opener.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        FakeOpenedResponse(429, b"{}", {"retry-after": "3600"}),
+        FakeOpenedResponse(
+            403,
+            b"{}",
+            {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "4600"},
+        ),
+    ],
+)
+def test_should_fail_closed_without_waiting_past_the_retry_budget(
+    response: FakeOpenedResponse,
+) -> None:
+    # Given a rate limit whose reset is far past the bounded wait
+    opener = SequenceOpener([response])
+    slept: list[float] = []
+    transport = GitHubHttpTransport("secret-token", opener, sleep=slept.append, now=lambda: 1_000.0)
+
+    # When the request is read
+    result = transport.get("repos/gainratio/example/commits/main")
+
+    # Then the reader does not sleep for an hour or hammer the API; it remains red
+    assert result.status == response.status
+    assert slept == []
+    assert len(opener.requests) == 1
+
+
+def test_should_fail_closed_with_finding_after_read_retries_are_exhausted() -> None:
+    # Given every attempt ends in a transient server error
+    opener = SequenceOpener([FakeOpenedResponse(503, b"{}") for _ in range(RETRY_ATTEMPTS)])
+    slept: list[float] = []
+    transport = GitHubHttpTransport("secret-token", opener, sleep=slept.append, now=lambda: 1_000.0)
+
+    # When a fleet repository scan reads through the exhausted transport
+    result = scan_repository(transport, expectation_for("agentic-context-service"))
+
+    # Then the bounded attempts are consumed and the repository remains a failing finding
+    assert len(opener.requests) == RETRY_ATTEMPTS
+    assert slept == [0.5, 1.0, 2.0]
+    assert result.name == "agentic-context-service"
+    assert result.sha == ""
+    assert [item.code for item in result.findings] == ["evidence-unreadable"]
+
+
+def test_should_fail_closed_after_transport_timeouts_are_exhausted() -> None:
+    # Given every attempt times out before producing an HTTP response
+    opener = SequenceOpener([TimeoutError("timed out") for _ in range(RETRY_ATTEMPTS)])
+    slept: list[float] = []
+    transport = GitHubHttpTransport("secret-token", opener, sleep=slept.append)
+
+    # When the reader asks for the commit identity
+    with pytest.raises(FleetAccessError, match="read failed after 4 attempts"):
+        transport.get("repos/gainratio/example/commits/main")
+
+    # Then the attempts and waits are bounded and the error cannot leak credentials
+    assert len(opener.requests) == RETRY_ATTEMPTS
+    assert slept == [0.5, 1.0, 2.0]
+
+
+def test_should_parse_retry_after_as_seconds_or_http_date() -> None:
+    # Given GitHub's seconds form, an HTTP date, an invalid value, and no header
+    values = ("5", "Thu, 01 Jan 1970 00:00:05 GMT", "not-a-date", None)
+
+    # When each is interpreted against an epoch clock
+    parsed = tuple(retry_after_seconds(value, 0.0) for value in values)
+
+    # Then only the first two are usable waits
+    assert parsed == (5.0, 5.0, None, None)
+
+
+def test_should_keep_the_reader_get_only_so_writes_have_no_retry_path() -> None:
+    # Given the fleet reader transport
+    write_methods = ("post", "put", "patch", "delete")
+
+    # Then it exposes no write surface that a retry policy could touch
+    assert all(not hasattr(GitHubHttpTransport, name) for name in write_methods)
 
 
 def test_should_accept_additive_provider_fields_when_required_evidence_is_typed() -> None:

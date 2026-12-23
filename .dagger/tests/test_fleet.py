@@ -40,21 +40,26 @@ def test_should_include_central_only_after_main_cutover() -> None:
     # When the final expectation set is selected
     expectations = repository_expectations(include_central)
 
-    # Then ci joins the same sole app-bound Dagger contract
+    # Then ci joins with its reviewed host-engine tier as a second required context
     assert tuple(item.name for item in expectations)[-1] == "ci"
+    assert expectations[-1].required_contexts == ("Dagger", "Dagger host engine")
     assert expectations[-1].linear_history is False
     assert expectations[-1].conversation_resolution is False
 
 
-def test_should_expect_dev_tool_audit_only_for_aml_filter() -> None:
-    # Given aml-filter main intentionally protects both of its GitHub Actions checks
+def test_should_expect_reviewed_extra_contexts_only_for_named_repositories() -> None:
+    # Given aml-filter and central ci intentionally protect additional GitHub Actions checks
     expectations = repository_expectations(include_central=True)
 
     # When the reviewed fleet contract is selected
     contexts = {item.name: item.required_contexts for item in expectations}
 
-    # Then aml-filter keeps both exact app-bound checks and every other repo stays unchanged
+    # Then aml-filter keeps its audit check, ci requires the host-engine tier, and the rest
+    # stay on the sole Dagger contract
     assert contexts["aml-filter"] == ("Dagger", "Dev-tool audit")
+    assert contexts["ci"] == ("Dagger", "Dagger host engine")
     assert all(
-        required == ("Dagger",) for name, required in contexts.items() if name != "aml-filter"
+        required == ("Dagger",)
+        for name, required in contexts.items()
+        if name not in {"aml-filter", "ci"}
     )

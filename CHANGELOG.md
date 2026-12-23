@@ -35,6 +35,19 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
 
 ### Added
 
+- The fleet reader retries transient GitHub read failures with bounded backoff. `GET` is the
+  only method it issues; 5xx, 408, 429, timed-out transports, and rate-limit responses retry
+  at most four times, honoring `Retry-After` and `X-RateLimit-Remaining`/`X-RateLimit-Reset`
+  up to a 30-second wait per attempt. A reset farther away fails closed immediately instead
+  of sleeping through the run, and exhausted retries still return an `evidence-unreadable`
+  finding. Tests cover transient-then-success, header-driven waits, exhausted retries, and
+  the absence of any write retry surface.
+- The required hosted `Dagger host engine` tier runs the six host-only module tests and the
+  clean client-regeneration test on a GitHub-hosted Ubuntu runner with git, host Docker, and
+  the pinned Dagger 0.21.8 CLI. Its command list is derived from `HOSTED_SKIPPED_TESTS`, and
+  central branch protection plus the fleet contract require both `Dagger` and
+  `Dagger host engine`, so the tier is part of required evidence at main rather than a shadow.
+  The main `fleet` job waits for both required checks before it scans.
 - Dual-owner prep for moving the public repos to the `gainratio` org. Fleet policy, fleet
   coverage, and legacy detection accept central `ci` under exactly `hseshadr` or `gainratio`
   (`ALLOWED_OWNERS`); any other owner is still refused. Coverage lists both owners

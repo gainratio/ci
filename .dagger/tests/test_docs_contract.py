@@ -58,11 +58,14 @@ def test_should_derive_the_documented_workflow_inventory() -> None:
 
 
 def test_should_document_every_hosted_skipped_entry() -> None:
-    # Given every exact node id the hosted module gates deselect plus the clean-regeneration test
+    # Given every exact node id the nested module gates deselect plus clean regeneration
     architecture = _text("docs/ARCHITECTURE.md")
     skipped = tuple(entry for entries in HOSTED_SKIPPED_TESTS.values() for entry in entries)
 
-    # When the accepted gaps are read
-    # Then the docs name each skip, so a wider skip cannot stay silent
+    # When the host-engine tier is documented
+    # Then each deselect is named as run by the required hosted tier, not an accepted gap
     assert all(entry in architecture for entry in skipped)
     assert "test_should_regenerate_clean_clients_without_tracked_drift" in architecture
+    assert "Dagger host engine" in architecture
+    assert "ci.host_engine" in architecture
+    assert "accepted gaps rather than silent skips" not in architecture

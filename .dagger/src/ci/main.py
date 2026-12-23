@@ -52,10 +52,11 @@ MODULE_GATES: Final = (
     "modules/portfolio-foundation",
     "modules/python-package",
 )
-# Hosted module gates run inside Dagger. These tests need host Docker (gitleaks via
-# `docker run`) or a host Dagger CLI working in a temp directory; a nested CLI resolves
-# paths against the container workdir instead. Hosted CI still runs gitleaks through
-# `foundation.guard`; run these locally with each module's `poe gate`.
+# Nested Dagger module gates run without host Docker or a host Dagger CLI. These tests need
+# host Docker (gitleaks via `docker run`) or a host Dagger CLI working in a temp directory; a
+# nested CLI resolves paths against the container workdir instead. The required host-engine
+# tier runs every exact node below on GitHub's Ubuntu runner (ci.host_engine), and hosted CI
+# still runs gitleaks through `foundation.guard`.
 HOSTED_SKIPPED_TESTS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
     {
         "modules/portfolio-foundation": (

@@ -113,6 +113,17 @@ NATIVE_MACOS_LANES: Final = frozenset(
         ("almamesh", ".github/workflows/safari-smoke.yml", "safari-smoke"),
     )
 )
+# Reviewed central host-engine tier. Dagger containers have no host Docker daemon or host
+# Dagger CLI, so the six host-only module tests and clean regeneration run on a GitHub-hosted
+# Ubuntu runner. The job is a required context, never a shadow; Dagger's pinned action is used
+# to install the CLI only, and the reviewed runner script is invoked by exact command.
+HOST_ENGINE_WORKFLOW: Final = ".github/workflows/dagger.yml"
+HOST_ENGINE_JOB: Final = "host-engine"
+HOST_ENGINE_CONTEXT: Final = "Dagger host engine"
+HOST_ENGINE_RUNNER: Final = "ubuntu-latest"
+HOST_ENGINE_LANES: Final = frozenset((("ci", HOST_ENGINE_WORKFLOW, HOST_ENGINE_JOB),))
+HOST_ENGINE_ACTIONS: Final = frozenset((CHECKOUT, "astral-sh/setup-uv", DAGGER_ACTION))
+HOST_ENGINE_RUNNER_COMMAND: Final = "uv run --directory .dagger python -m ci.host_engine"
 # Literal GitHub-hosted macOS labels only: never an expression, a list, or a self-hosted label.
 MACOS_RUNNER: Final = re.compile(
     r"macos-(?:latest|1[3-9]|2[0-9])(?:-(?:large|xlarge|intel|arm64))?"
@@ -1150,12 +1161,96 @@ def validate_job(
     the thin-ingress shape rules; every other job gets defaults and shape rules.
     """
     base = validate_base_job(scope.path, job.steps, engine)
+    if is_host_engine_lane(scope, job):
+        return base + validate_host_engine_lane(document, scope.path, job)
     if is_native_lane(scope, job):
         return base + validate_native_lane(document, scope.path, job)
     return (
         base
         + validate_job_defaults(scope.path, job)
         + validate_ingress_shape(scope.path, job, engine, scope.repository)
+    )
+
+
+def is_host_engine_lane(scope: JobScope, job: WorkflowJob) -> bool:
+    """Decide once whether a job is the reviewed central host-engine test tier."""
+    key = (scope.repository, scope.path, scope.job_id)
+    return key in HOST_ENGINE_LANES and job.runs_on == HOST_ENGINE_RUNNER
+
+
+def validate_host_engine_lane(
+    document: WorkflowDocument, path: str, job: WorkflowJob
+) -> tuple[PolicyFinding, ...]:
+    """Run the host-only suite on Linux, but keep the lane read-only and non-optional."""
+    checkouts = tuple(
+        item
+        for step in job.steps
+        if action_name(step) == CHECKOUT
+        for item in validate_checkout(path, step)
+    )
+    return (
+        validate_host_engine_actions(path, job.steps)
+        + validate_host_engine_installer(path, job.steps)
+        + validate_job_defaults(path, job)
+        + checkouts
+        + validate_host_engine_boundary(document, path, job)
+    )
+
+
+def validate_host_engine_actions(
+    path: str, steps: tuple[WorkflowStep, ...]
+) -> tuple[PolicyFinding, ...]:
+    """Allow only reviewed host-tier actions; the Dagger action installs the CLI."""
+    return tuple(
+        finding("host-engine-action", path, step.uses)
+        for step in steps
+        if step.uses and action_name(step) not in HOST_ENGINE_ACTIONS
+    )
+
+
+def validate_host_engine_installer(
+    path: str, steps: tuple[WorkflowStep, ...]
+) -> tuple[PolicyFinding, ...]:
+    """Require exactly one quiet, version-pinned Dagger CLI installer."""
+    installers = tuple(step for step in steps if action_name(step) == DAGGER_ACTION)
+    if len(installers) != 1:
+        return (finding("host-engine-dagger", path, "one pinned Dagger CLI installer required"),)
+    if not host_engine_installer_is_quiet(installers[0]):
+        return (finding("host-engine-dagger", path, "installer must only pin Dagger 0.21.8"),)
+    return ()
+
+
+def host_engine_installer_is_quiet(step: WorkflowStep) -> bool:
+    """Accept only the action's install-only path, never a Dagger execution."""
+    return set(step.with_) == {"version"} and scalar_text(step.with_["version"]) == ACTION_VERSION
+
+
+def validate_host_engine_boundary(
+    document: WorkflowDocument, path: str, job: WorkflowJob
+) -> tuple[PolicyFinding, ...]:
+    """The safety properties the required host-engine tier must keep."""
+    checks = (
+        (native_permissions_are_read_only(document, job), "host-engine-permissions"),
+        (not NATIVE_CREDENTIAL.search(job_source_text(job)), "host-engine-credential"),
+        (triggers_are_unprivileged(document), "host-engine-trigger"),
+        (job.environment is None, "host-engine-environment"),
+        (host_engine_is_required(job), "host-engine-required"),
+        (host_engine_invokes_runner(job.steps), "host-engine-runner"),
+    )
+    return tuple(finding(code, path, "host engine lane boundary") for ok, code in checks if not ok)
+
+
+def host_engine_is_required(job: WorkflowJob) -> bool:
+    """Reject job or step conditions that could skip the required tier."""
+    return job.if_ is None and all(
+        step.if_ is None and step.continue_on_error in (None, "false") for step in job.steps
+    )
+
+
+def host_engine_invokes_runner(steps: tuple[WorkflowStep, ...]) -> bool:
+    """Require the reviewed runner invocation that reads the exact skip inventory."""
+    return any(
+        step.run is not None and step.run.strip() == HOST_ENGINE_RUNNER_COMMAND for step in steps
     )
 
 

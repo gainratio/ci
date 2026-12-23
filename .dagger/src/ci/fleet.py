@@ -8,6 +8,7 @@ from datetime import date
 from ci.fleet_coverage import owners_coverage_results
 from ci.fleet_policy import (
     ALLOWED_OWNERS,
+    HOST_ENGINE_CONTEXT,
     PolicyFinding,
     RepositoryExpectation,
     finding,
@@ -50,7 +51,13 @@ def repository_expectations(include_central: bool) -> tuple[RepositoryExpectatio
         expectation("edgeproc-core", grandfathered_until=date(2026, 10, 31)),
         expectation("privacy-core", grandfathered_until=date(2026, 11, 15)),
     )
-    central = expectation("ci", conversation_resolution=False, shared_foundation_required=False)
+    central = RepositoryExpectation(
+        name="ci",
+        required_contexts=("Dagger", HOST_ENGINE_CONTEXT),
+        linear_history=False,
+        conversation_resolution=False,
+        shared_foundation_required=False,
+    )
     return consumers + ((central,) if include_central else ())
 
 

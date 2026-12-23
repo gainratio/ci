@@ -6,6 +6,7 @@ import ast
 import asyncio
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from collections.abc import Callable, Coroutine
@@ -2454,7 +2455,15 @@ def _fixture_main(fixture: Path) -> str:
 
 def _add_fixture_dependency(fixture: Path) -> None:
     project = fixture / ".dagger/pyproject.toml"
-    value = project.read_text().replace(
+    # Dagger 0.21.8's generator now writes `requires-python = ">=3.14"` for throwaway
+    # modules. The repository and its hosted runners stay on 3.13; this fixture only needs
+    # to lock and run the provider contract, so keep it on the supported interpreter.
+    value = re.sub(
+        r'requires-python = "[^"]+"',
+        'requires-python = ">=3.13"',
+        project.read_text(),
+    )
+    value = value.replace(
         'dependencies = ["dagger-io"]',
         'dependencies = ["dagger-io", "pydantic>=2.11,<3"]',
     )
