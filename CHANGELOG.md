@@ -9,6 +9,13 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
 
 ### Fixed
 
+- Root Dagger reads are uncached. `ci`, `security`, `fleet`, `image-mirror`, and
+  `image-mirror-verify` now set `cache="never"`, and live container commands carry a fresh
+  per-call nonce, so a repeat call re-reads GitHub, vulnerability, or mirror evidence instead
+  of replaying a cached result. Contract tests pin both the decorators and the nonces.
+- Branch protection now has one negative test per reviewed flag: admin enforcement,
+  approvals, conversation resolution, linear history, force pushes, and deletions. Removing
+  any guard now fails the suite.
 - `poe lint` is now read-only. It ran `ruff check --fix` and `ruff format` in place, so
   `dagger call ci` could rewrite a dirty tree and still exit 0; the gate now runs
   `ruff check` and `ruff format --check`, matching the three module gates. A formatting
@@ -109,6 +116,10 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
 
 ### Changed
 
+- Docs count all 10 consumers and all five workflows, including `image-mirror.yml`; they name
+  the accepted hosted test gaps, state that the `ci-v*` tags are the retired workflow catalog
+  rather than module releases, and document the `linux/amd64` container requirement (with
+  Rosetta for Apple-silicon hosts). The README example pins are refreshed.
 - GitHub Actions is now pinned event transport only. Repository-authored execution runs
   inside Dagger.
 - Scheduled dependency/security work and full-history secret scanning run in Dagger.

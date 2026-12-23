@@ -472,6 +472,59 @@ def test_should_reject_missing_or_wrong_branch_protection_integration() -> None:
     assert {"required-check-app", "main-integration"} <= set(codes)
 
 
+def _protection_codes(protection: Protection) -> tuple[str, ...]:
+    original = _snapshot(INGRESS)
+    return _codes(replace(original, protection=protection))
+
+
+def test_should_reject_branch_protection_that_lets_admins_bypass() -> None:
+    # Given protection that no longer enforces the rules for administrators
+    protection = replace(_snapshot(INGRESS).protection, enforce_admins=False)
+
+    # When / Then the reviewed solo-maintainer contract fails
+    assert _protection_codes(protection) == ("protection-flags",)
+
+
+def test_should_reject_branch_protection_that_requires_approvals() -> None:
+    # Given protection that requires a pull request approval
+    protection = replace(_snapshot(INGRESS).protection, approvals=1)
+
+    # When / Then the unreviewed solo-maintainer contract fails
+    assert _protection_codes(protection) == ("protection-flags",)
+
+
+def test_should_reject_branch_protection_that_skips_conversation_resolution() -> None:
+    # Given protection that disables conversation resolution
+    protection = replace(_snapshot(INGRESS).protection, conversation_resolution=False)
+
+    # When / Then the contract's conversation-resolution requirement fails
+    assert _protection_codes(protection) == ("protection-flags",)
+
+
+def test_should_reject_branch_protection_that_skips_linear_history() -> None:
+    # Given protection that permits merge commits
+    protection = replace(_snapshot(INGRESS).protection, linear_history=False)
+
+    # When / Then the contract's linear-history requirement fails
+    assert _protection_codes(protection) == ("protection-flags",)
+
+
+def test_should_reject_branch_protection_that_allows_force_pushes() -> None:
+    # Given protection that permits force pushes
+    protection = replace(_snapshot(INGRESS).protection, allow_force_pushes=True)
+
+    # When / Then the reviewed history contract fails
+    assert _protection_codes(protection) == ("protection-flags",)
+
+
+def test_should_reject_branch_protection_that_allows_deletions() -> None:
+    # Given protection that permits branch deletion
+    protection = replace(_snapshot(INGRESS).protection, allow_deletions=True)
+
+    # When / Then the reviewed branch-integrity contract fails
+    assert _protection_codes(protection) == ("protection-flags",)
+
+
 PARENT = "c" * 40
 GREEN = CheckRun(name="Dagger", app_id=15368, head_sha=SHA, conclusion="success")
 RED = CheckRun(name="Dagger", app_id=15368, head_sha=SHA, conclusion="failure")

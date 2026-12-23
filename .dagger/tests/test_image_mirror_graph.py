@@ -10,7 +10,7 @@ import dagger
 import pytest
 
 from ci import main as main_module
-from ci.main import CRANE_SHA256, CRANE_URL, MIRROR_BOOTSTRAP_IMAGE, Ci
+from ci.main import CRANE_SHA256, CRANE_URL, LIVE_READ_NONCE, MIRROR_BOOTSTRAP_IMAGE, Ci
 
 Operation = tuple[object, ...]
 
@@ -38,6 +38,10 @@ class FakeContainer:
 
     def with_exec(self, command: list[str]) -> FakeContainer:
         self.operations.append(("exec", tuple(command)))
+        return self
+
+    def with_env_variable(self, name: str, value: str) -> FakeContainer:
+        self.operations.append(("env", name, value))
         return self
 
     async def stdout(self) -> str:
@@ -70,6 +74,12 @@ def _execs(operations: list[Operation]) -> list[tuple[str, ...]]:
     return [cast(tuple[str, ...], item[1]) for item in operations if item[0] == "exec"]
 
 
+def _live_nonces(operations: list[Operation]) -> list[str]:
+    return [
+        cast(str, item[2]) for item in operations if item[0] == "env" and item[1] == LIVE_READ_NONCE
+    ]
+
+
 def test_should_bootstrap_from_upstream_with_a_checksum_pinned_crane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -93,6 +103,7 @@ def test_should_verify_upstream_without_credentials(monkeypatch: pytest.MonkeyPa
 
     # Then no secret is mounted and only the verify command runs after install
     assert not any(item[0] == "secret" for item in operations)
+    assert len(_live_nonces(operations)) == 1
     assert _execs(operations)[-1] == (
         "python3",
         "/mirror/image_mirror.py",
@@ -114,6 +125,7 @@ def test_should_log_in_with_the_typed_token_before_sync(monkeypatch: pytest.Monk
     # Then the token enters as a secret, login reads it from stdin, and sync runs last
     execs = _execs(operations)
     assert ("secret", "GITHUB_TOKEN", "token") in operations
+    assert len(_live_nonces(operations)) == 1
     assert "--password-stdin" in execs[1][-1] and '"$GITHUB_TOKEN"' in execs[1][-1]
     assert execs[-1] == ("python3", "/mirror/image_mirror.py", "sync", "/mirror/images.json")
 

@@ -1,7 +1,8 @@
 # Getting started
 
 From a fresh clone to a green local build and your first change. Every command here was run
-from a fresh clone on 25 Sep 2026 (macOS, Apple silicon); times are from that run.
+from a fresh clone on 25 Sep 2026 on macOS Apple silicon with Docker Desktop's Rosetta x86_64
+emulation enabled; times are from that run.
 
 ## 1. Prerequisites
 
@@ -27,6 +28,13 @@ Traps we hit:
   `--commit-sha=$(git rev-parse HEAD)`. The working tree must be clean and match that commit.
 - **`ci` also runs files you have not committed yet**, including new tests. A test that
   fails there but not in your editor is usually a new file you forgot about.
+- **The CI containers are `linux/amd64`.** Every container requested by the root graph and
+  the shared modules uses that platform, including on a native ARM host. On an Apple-silicon
+  Mac, enable Docker Desktop's "Use Rosetta for x86_64/amd64 emulation on Apple Silicon"
+  setting (or use another x86-capable engine). Without it, those containers run under QEMU
+  and `dagger call ci` can stop at `ruff check` with
+  `qemu: uncaught target signal 11 (Segmentation fault)`. The `uv run ... poe gate` loop above
+  runs on the host, not in those containers, so it works natively.
 
 ## 2. Clone, set up, run the tests
 
@@ -37,7 +45,7 @@ dagger develop                          # generates .dagger/sdk (about 10 s)
 uv run --directory .dagger poe gate     # lint, types, complexity, tests, coverage
 ```
 
-Success ends with a line like `224 passed` and a coverage table with `TOTAL ... 96%`, and no
+Success ends with `569 passed` and a coverage table with `TOTAL ... 97.89%`, and no
 `Error:` line. Took 1 min 12 s on the fresh clone (most of it is uv installing packages the
 first time).
 
@@ -54,7 +62,8 @@ add `--commit-sha=$(git rev-parse HEAD)` (see the traps above).
 This is the same call the `Dagger` job in `.github/workflows/dagger.yml` makes. It runs the
 root `poe gate`, the dependency audit, the foundation module's repository checks (actionlint,
 Zizmor, Gitleaks over the full history), and both consumer fixtures under `tests/dagger/`.
-Success prints `central Dagger gate passed`. Took 8 min 11 s on the fresh clone.
+Success prints `central Dagger gate passed`. Recent hosted runs take about 6 minutes with a
+warm cache; a cold clone takes longer.
 
 The daily cross-repo check is `dagger call fleet --github-token=env:GITHUB_TOKEN`. It needs a
 token that can read the admin settings of every consumer repo (see
@@ -64,7 +73,7 @@ token that can read the admin settings of every consumer repo (see
 
 | Path | What it is |
 |---|---|
-| `.dagger/src/ci/main.py` | Root Dagger module: `ci`, `security`, `fleet`, `module-fixtures`. |
+| `.dagger/src/ci/main.py` | Root Dagger module: `ci`, `security`, `fleet`, `image-mirror`, `image-mirror-verify`, `module-fixtures`. |
 | `.dagger/src/ci/fleet_policy.py` | The rules consumer repos must follow. Pure Python, easy to test. |
 | `.dagger/src/ci/github_fleet.py` | Reads each repo's real state from the GitHub API. |
 | `.dagger/src/ci/fleet.py` | The list of consumer repos and their expected branch protection. |
@@ -74,7 +83,7 @@ token that can read the admin settings of every consumer repo (see
 | `modules/cloudflare-pages/` | Shared module: Cloudflare Pages deploy, live check and rollback. |
 | `modules/python-package/` | Shared module: Python wheel and sdist build and checks. |
 | `tests/dagger/*_consumer/` | Tiny Python and TypeScript modules that install the shared modules, to prove they work from both languages. |
-| `.github/workflows/` | Four thin workflows; each only checks out and calls Dagger. |
+| `.github/workflows/` | Five thin workflows; each only checks out and calls Dagger. |
 
 Each module under `modules/` is its own Python project with its own `.dagger/pyproject.toml`,
 tests and `poe gate`.

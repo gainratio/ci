@@ -1,4 +1,4 @@
-"""Typed behavioral policy for the seven Dagger consumer repositories."""
+"""Typed behavioral policy for the 10 Dagger consumer repositories."""
 
 from __future__ import annotations
 
