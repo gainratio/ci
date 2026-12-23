@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import posixpath
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from functools import partial
 from types import TracebackType
 from typing import Final, Literal, Protocol, Self, cast
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
 
@@ -38,7 +43,19 @@ BOUNDARY_CONFIG: Final = ConfigDict(frozen=True, extra="ignore", strict=True)
 WORKFLOW_PREFIX: Final = ".github/workflows/"
 MODULE_PREFIXES: Final = (".dagger/src/", "dagger/src/")
 HTTP_OK: Final = 200
+HTTP_FORBIDDEN: Final = 403
 HTTP_NOT_FOUND: Final = 404
+HTTP_REQUEST_TIMEOUT: Final = 408
+HTTP_TOO_MANY_REQUESTS: Final = 429
+HTTP_SERVER_ERROR_MIN: Final = 500
+HTTP_SERVER_ERROR_LIMIT: Final = 600
+RETRY_AFTER_HEADER: Final = "retry-after"
+RATE_LIMIT_REMAINING_HEADER: Final = "x-ratelimit-remaining"
+RATE_LIMIT_RESET_HEADER: Final = "x-ratelimit-reset"
+READ_METHOD: Final = "GET"
+RETRY_ATTEMPTS: Final[int] = 4
+RETRY_BASE_SECONDS: Final[float] = 0.5
+RETRY_MAX_SECONDS: Final[float] = 30.0
 CHECK_PAGE_SIZE: Final = 100
 WORKFLOW_RUN_PAGE_SIZE: Final = 100
 # API reads only (pin ancestry compares). Pins under either allowed owner resolve to this one
@@ -52,6 +69,7 @@ class HttpResponse:
 
     status: int
     body: str
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 class GitHubTransport(Protocol):
@@ -73,6 +91,10 @@ class OpenedResponse(Protocol):
     @property
     def status(self) -> int:
         """Return the HTTP response status."""
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        """Return response headers for rate-limit and retry decisions."""
 
     def read(self) -> bytes:
         """Return the complete response body."""
@@ -107,21 +129,102 @@ class DefaultHttpOpener:
         return cast(OpenedResponse, response)
 
 
-class GitHubHttpTransport:
-    """Authenticate and execute exact GitHub REST API reads."""
+class _TransientReadError(RuntimeError):
+    """One GET ended without a complete response from GitHub."""
 
-    def __init__(self, token: str, opener: HttpOpener | None = None) -> None:
+
+class GitHubHttpTransport:
+    """Authenticate and execute exact GitHub REST API reads with bounded retry."""
+
+    def __init__(
+        self,
+        token: str,
+        opener: HttpOpener | None = None,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], float] = time.time,
+    ) -> None:
         self._token = token
         self._opener = DefaultHttpOpener() if opener is None else opener
+        self._sleep = sleep
+        self._now = now
 
     def get(self, path: str) -> HttpResponse:
-        """Read one API path without exposing the bearer credential."""
-        request = Request(f"https://api.github.com/{path}", headers=self._headers())
+        """Read one API path without exposing the bearer credential.
+
+        Only GET is issued. Transient statuses, rate limits, and transport failures retry
+        with bounded backoff; an unreadable result after the last attempt is returned or
+        raised so every caller still fails closed.
+        """
+        for attempt in range(RETRY_ATTEMPTS):
+            response = self._attempt(path, attempt)
+            if response is not None:
+                return response
+        raise FleetAccessError(f"GitHub read attempts exhausted for {path}")
+
+    def _attempt(self, path: str, attempt: int) -> HttpResponse | None:
+        try:
+            response = self._request(path)
+        except _TransientReadError as error:
+            return self._transient_failure(path, attempt, error)
+        if attempt == RETRY_ATTEMPTS - 1 or not retryable_response(response):
+            return response
+        delay = self._retry_delay(response, attempt)
+        if delay is None:
+            return response
+        self._sleep(delay)
+        return None
+
+    def _transient_failure(
+        self, path: str, attempt: int, error: _TransientReadError
+    ) -> HttpResponse | None:
+        if attempt == RETRY_ATTEMPTS - 1:
+            raise FleetAccessError(
+                f"GitHub read failed after {RETRY_ATTEMPTS} attempts for {path}: {error}"
+            ) from error
+        self._sleep(backoff_seconds(attempt))
+        return None
+
+    def _request(self, path: str) -> HttpResponse:
+        request = Request(
+            f"https://api.github.com/{path}", headers=self._headers(), method=READ_METHOD
+        )
         try:
             with self._opener.open(request) as response:
-                return HttpResponse(response.status, response.read().decode())
+                return HttpResponse(
+                    response.status,
+                    response.read().decode(),
+                    normalized_headers(response.headers),
+                )
         except HTTPError as error:
-            return HttpResponse(error.code, error.read().decode())
+            headers = cast(Mapping[str, str] | None, error.headers)
+            return HttpResponse(error.code, error.read().decode(), normalized_headers(headers))
+        except (
+            URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+        ) as error:
+            raise _TransientReadError(f"{type(error).__name__}: {error}") from error
+
+    def _retry_delay(self, response: HttpResponse, attempt: int) -> float | None:
+        seconds = retry_after_seconds(
+            header_value(response.headers, RETRY_AFTER_HEADER), self._now()
+        )
+        if seconds is None:
+            seconds = self._alternate_delay(response, attempt)
+        return seconds if seconds is not None and seconds <= RETRY_MAX_SECONDS else None
+
+    def _alternate_delay(self, response: HttpResponse, attempt: int) -> float | None:
+        if is_rate_limited(response):
+            reset = rate_limit_reset_seconds(
+                header_value(response.headers, RATE_LIMIT_RESET_HEADER), self._now()
+            )
+            if reset is not None:
+                return reset
+            if response.status == HTTP_FORBIDDEN:
+                return None
+        return backoff_seconds(attempt)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -129,6 +232,70 @@ class GitHubHttpTransport:
             "Authorization": f"Bearer {self._token}",
             "X-GitHub-Api-Version": "2022-11-28",
         }
+
+
+def retryable_response(response: HttpResponse) -> bool:
+    """Return whether one read-only response can be retried within the attempt budget."""
+    return (
+        response.status in {HTTP_REQUEST_TIMEOUT, HTTP_TOO_MANY_REQUESTS}
+        or HTTP_SERVER_ERROR_MIN <= response.status < HTTP_SERVER_ERROR_LIMIT
+        or is_rate_limited(response)
+    )
+
+
+def is_rate_limited(response: HttpResponse) -> bool:
+    """Recognize GitHub's primary or secondary rate-limit response shape."""
+    if response.status not in {HTTP_FORBIDDEN, HTTP_TOO_MANY_REQUESTS}:
+        return False
+    return (
+        header_value(response.headers, RETRY_AFTER_HEADER) is not None
+        or header_value(response.headers, RATE_LIMIT_REMAINING_HEADER) == "0"
+    )
+
+
+def retry_after_seconds(value: str | None, now: float) -> float | None:
+    """Read Retry-After as delta seconds or an HTTP date, bounded to non-negative wait."""
+    if value is None:
+        return None
+    text = value.strip()
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        parsed = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return max(0.0, parsed.timestamp() - now)
+
+
+def rate_limit_reset_seconds(value: str | None, now: float) -> float | None:
+    """Read the epoch-seconds rate-limit reset as a non-negative wait."""
+    if value is None:
+        return None
+    try:
+        return max(0.0, float(value) - now)
+    except ValueError:
+        return None
+
+
+def header_value(headers: Mapping[str, str], name: str) -> str | None:
+    """Read one response header without depending on provider casing."""
+    return next((value for key, value in headers.items() if key.lower() == name), None)
+
+
+def backoff_seconds(attempt: int) -> float:
+    """Return bounded exponential backoff for the zero-based retry attempt."""
+    return min(RETRY_BASE_SECONDS * 2.0**attempt, RETRY_MAX_SECONDS)
+
+
+def normalized_headers(headers: Mapping[str, str] | None) -> Mapping[str, str]:
+    """Preserve header values under lowercase names."""
+    if headers is None:
+        return {}
+    return {key.lower(): value for key, value in headers.items()}
 
 
 class FleetAccessError(RuntimeError):

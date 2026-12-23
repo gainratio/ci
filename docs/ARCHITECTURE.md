@@ -33,7 +33,7 @@ For an interactive picture, open the [runtime map](architecture/index.html) (its
 | `modules/cloudflare-pages/` | Shared module: checks and deploys a Cloudflare Pages site, then confirms the live site serves that deployment. |
 | `modules/python-package/` | Shared module: audits, builds and checks a Python wheel and sdist. It never uploads to PyPI. |
 | `tests/dagger/python_consumer/`, `tests/dagger/typescript_consumer/` | Tiny consumer modules that prove the shared modules work from Python and TypeScript code. |
-| `.github/workflows/` | Five thin workflows that only call Dagger. |
+| `.github/workflows/` | Five thin workflows; every job is Dagger transport except the reviewed host-engine test tier. |
 
 ## Why consumers pin an exact commit
 
@@ -57,16 +57,21 @@ Only five workflows exist:
 
 | Workflow | Triggered by | Dagger function |
 |---|---|---|
-| `dagger.yml` | pull request, push to `main`, manual | `ci` (and `fleet` after a push to `main`) |
+| `dagger.yml` | pull request, push to `main`, manual | `ci`, required `Dagger host engine` (host-only tier), and `fleet` after both required checks on a push to `main` |
 | `consumer-drift.yml` | push to `main`, daily, manual | `fleet` |
 | `dagger-security.yml` | weekly, manual | `security` |
 | `image-mirror.yml` | pull request and push to `main` for mirror paths, weekly, manual | `image-mirror-verify` (pull request) / `image-mirror` (main) |
 | `module-canary.yml` | weekly, manual | `module-fixtures` |
 
-Each job uses exactly two pinned actions:
+Every Dagger ingress job uses exactly two pinned actions:
 
 1. `actions/checkout` with `persist-credentials: false`
 2. `dagger/dagger-for-github` pinned to a full commit SHA and Dagger 0.21.8
+
+The reviewed `host-engine` job uses pinned checkout, `dagger/dagger-for-github` in
+install-only mode (no verb, module, args, call, or check input, with version `0.21.8`), and
+`astral-sh/setup-uv`. Fleet policy pins its read-only boundary, requires the exact host-runner
+command, and rejects credentials or conditional skips.
 
 The module receives source through an explicit typed `dagger.Workspace` and stores an explicit
 `dagger.Directory`. Credentials cross public Dagger functions as `dagger.Secret`. Generated SDK
@@ -87,11 +92,13 @@ caller-selected source snapshot.
 The same graph runs locally and in GitHub. Hosted calls bind full-history scanning to
 `${{ github.sha }}`.
 
-### Hosted test gaps
+### Hosted host-engine tier
 
-Hosted `dagger call ci` runs inside Dagger, so checks that need the host's Docker daemon or a
-host Dagger CLI are accepted gaps rather than silent skips. The six node ids in
-`HOSTED_SKIPPED_TESTS` (`.dagger/src/ci/main.py`) are deselected from the hosted module gates:
+Nested Dagger containers have no host Docker daemon or host Dagger CLI, so the six node ids
+in `HOSTED_SKIPPED_TESTS` (`.dagger/src/ci/main.py`) are deselected from the nested module
+gates. They are not accepted gaps: the required `Dagger host engine` job in `dagger.yml` runs
+them on a GitHub-hosted `ubuntu-latest` runner with `git`, host Docker, and the pinned Dagger
+0.21.8 CLI, plus the root clean-regeneration test:
 
 - `modules/portfolio-foundation/.dagger/tests/test_guard_integration.py` (the whole file)
 - `modules/portfolio-foundation/.dagger/tests/test_artifact.py::test_should_envelope_nested_directory_and_reject_unexpected_input`
@@ -99,18 +106,22 @@ host Dagger CLI are accepted gaps rather than silent skips. The six node ids in
 - `modules/portfolio-foundation/.dagger/tests/test_bootstrap.py::test_should_bootstrap_clean_module_before_frozen_sync`
 - `modules/portfolio-foundation/.dagger/tests/test_source_integration.py::test_should_bind_exact_nested_public_tree_and_reject_tampering`
 - `modules/cloudflare-pages/.dagger/tests/test_deploy_contract.py::test_should_run_real_dagger_mock_provider_contract`
+- `.dagger/tests/test_module_fixtures.py::test_should_regenerate_clean_clients_without_tracked_drift`
 
-The first five belong to `modules/portfolio-foundation` and the last to
+The first five belong to `modules/portfolio-foundation` and the sixth to
 `modules/cloudflare-pages`. They need host Docker (`gitleaks` via `docker run`) or a host
 Dagger CLI working in a temporary directory; a nested CLI resolves paths against the
-container workdir instead. Hosted CI still runs Gitleaks through the foundation's `guard`.
+container workdir instead. The job invokes
+`uv run --directory .dagger python -m ci.host_engine`, whose command list is derived directly
+from `HOSTED_SKIPPED_TESTS`; it prepares each module with `dagger -m .. develop` and a frozen
+uv sync before running the exact node ids above. Hosted `dagger call ci` still runs Gitleaks
+through the foundation's `guard`.
 
-The root gate also skips
-`.dagger/tests/test_module_fixtures.py::test_should_regenerate_clean_clients_without_tracked_drift`
-when `git` and `dagger` are not both on `PATH`. The hosted root-gate container has neither,
-so clean generated-client regeneration is proven only where both tools are installed. Run
-all of these locally with each module's `poe gate` and the root `poe gate` on a host that has
-Docker and Dagger 0.21.8.
+Central branch protection requires both `Dagger` and `Dagger host engine`, and the fleet
+contract names both contexts for `ci`. Removing, renaming, or skipping the job therefore fails
+the exact-main fleet evidence. Run the same tier locally on a host with Docker and Dagger
+0.21.8 using each module's `poe gate`, the root `poe gate`, and
+`uv run --directory .dagger python -m ci.host_engine`.
 
 ## What `dagger call fleet` checks
 
@@ -134,14 +145,21 @@ is missing from that list (`uncovered-consumer`; see
 is an error: an unreadable repository becomes an `evidence-unreadable` finding rather than
 stopping the scan, and a scan that inspected nothing cannot report success.
 
+Read-only GitHub API calls retry transient 5xx, 408, 429, and timed-out transport failures with
+bounded backoff. `Retry-After` and `X-RateLimit-*` headers set the wait; any wait above 30
+seconds fails closed immediately instead of sleeping through the run. The reader issues `GET`
+only, so no write is retried, and exhausted attempts still become `evidence-unreadable`.
 For every consumer it requires:
 
 - every repository-authored workflow job is thin pinned Dagger ingress;
 - source is an explicit typed `Directory` or `Workspace`;
 - Dagger-exposed credential arguments are typed `Secret`;
-- branch protection is strict and requires only `Dagger`, bound to GitHub Actions app ID
-  `15368`;
-- the required `Dagger` check succeeded on the exact current `main` SHA;
+- branch protection is strict and requires the reviewed status contexts, bound to GitHub
+  Actions app ID `15368`: `Dagger` for every consumer, plus `Dev-tool audit` for `aml-filter`,
+  `Security evidence` and `Showcase UI` for `agentic-context-service`, and `Dagger host engine`
+  for central `ci`;
+- every required check, including central `Dagger host engine`, succeeded on the exact current
+  `main` SHA;
 - managed CodeQL default setup is disabled;
 - no independent execution app controls the build or deploy path;
 - no live workflow executes a retired `gainratio/ci` reusable control;

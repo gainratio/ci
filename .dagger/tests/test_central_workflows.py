@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ci.fleet_policy import SourceFile, validate_workflow
+import yaml
+
+from ci.fleet_policy import (
+    HOST_ENGINE_CONTEXT,
+    HOST_ENGINE_RUNNER_COMMAND,
+    SourceFile,
+    validate_workflow,
+)
 
 ROOT = Path(__file__).parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -23,11 +30,36 @@ def test_should_keep_all_central_execution_behind_thin_dagger_ingress() -> None:
         "module-canary.yml",
     )
 
-    # When every authored job is evaluated by the fleet policy itself
-    findings = tuple(item for name in names for item in validate_workflow(_source(name)))
+    # When every authored job is evaluated by the fleet policy in central identity
+    findings = tuple(
+        item for name in names for item in validate_workflow(_source(name), repository="ci")
+    )
 
-    # Then GitHub contains transport only; Dagger owns execution
+    # Then every reviewed job stays transport, the host tier, or Dagger execution
     assert findings == ()
+
+
+def test_should_require_the_pinned_host_engine_tier_in_the_main_workflow() -> None:
+    # Given the central workflow that carries both required check contexts
+    jobs = yaml.safe_load(_source("dagger.yml").text)["jobs"]
+    host = jobs["host-engine"]
+
+    # When the host-engine job is inspected
+    installers = tuple(
+        step
+        for step in host["steps"]
+        if step.get("uses", "").startswith("dagger/dagger-for-github@")
+    )
+
+    # Then its exact name is the reviewed required context, it runs unprivileged, and its
+    # Dagger action installs only the pinned CLI before the exact host-runner command
+    assert host["name"] == HOST_ENGINE_CONTEXT
+    assert host["runs-on"] == "ubuntu-latest"
+    assert "if" not in host
+    assert all("continue-on-error" not in step for step in host["steps"])
+    assert len(installers) == 1
+    assert installers[0]["with"] == {"version": "0.21.8"}
+    assert any(step.get("run") == HOST_ENGINE_RUNNER_COMMAND for step in host["steps"])
 
 
 def test_should_bind_hosted_tokens_and_exact_commit_to_typed_dagger_calls() -> None:
@@ -48,22 +80,22 @@ def test_should_bind_hosted_tokens_and_exact_commit_to_typed_dagger_calls() -> N
     assert "--include-central" in fleet
 
 
-def test_should_run_main_fleet_only_after_exact_dagger_success() -> None:
-    # Given central protection requires the Dagger check for the new main commit
+def test_should_run_main_fleet_only_after_both_required_checks_succeed() -> None:
+    # Given central protection requires Dagger and Dagger host engine on the new main commit
     dagger = _source("dagger.yml").text
     fleet = _source("consumer-drift.yml").text
 
     # When the fleet proof is triggered after a merge
     required_boundaries = (
         "fleet:",
-        "needs: dagger",
+        "needs: [dagger, host-engine]",
         "github.event_name == 'push'",
         "github.ref == 'refs/heads/main'",
         "secrets.CONSUMER_DRIFT_TOKEN",
         "fleet --github-token=env:GITHUB_TOKEN --include-central",
     )
 
-    # Then the scheduled/manual ingress cannot race the exact-main Dagger check
+    # Then the scheduled/manual ingress cannot race either required exact-main check
     assert "push:" not in fleet
     assert "workflow_run:" not in fleet
     assert all(boundary in dagger for boundary in required_boundaries)

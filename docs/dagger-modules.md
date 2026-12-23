@@ -602,8 +602,9 @@ DAGGER_NO_NAG=1 dagger call module-fixtures
 git diff --check
 ```
 
-The hosted release additionally requires exact-head root CI, module fixtures, security, and
-authoritative fleet evidence before merge, followed by exact-main evidence after merge. Revalidate
+The hosted release additionally requires exact-head root CI, the required host-engine tier,
+module fixtures, security, and authoritative fleet evidence before merge, followed by
+exact-main evidence after merge. Revalidate
 the merged SHA against `^[0-9a-f]{40}$` and record it in the durable release ledger; a temporary
 file alone is not release evidence.
 

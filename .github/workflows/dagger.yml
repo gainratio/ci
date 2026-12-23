@@ -36,9 +36,46 @@ jobs:
             ci --github-token=env:GITHUB_TOKEN
             --repository=${{ github.repository }}
             --commit-sha=${{ github.sha }}
+  host-engine:
+    name: Dagger host engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The required check runs host-only tests, so the Dagger action installs the CLI only:
+      # no verb, module, args, call, or check input may execute here.
+      - uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        env:
+          # Engine config: Docker Hub pulls go through the mirrors in .github/xdg/dagger/engine.json.
+          XDG_CONFIG_HOME: ${{ github.workspace }}/.github/xdg
+          # Engine from the GHCR mirror by digest (gainratio/ci docs/dagger-modules.md).
+          _EXPERIMENTAL_DAGGER_RUNNER_HOST: image://ghcr.io/gainratio/mirror/registry.dagger.io/engine:v0.21.8@sha256:c9c1a0a6546380983d42e8d75adde070a2a0935c54b498d8bc9045d9cb2ee336
+        with:
+          version: "0.21.8"
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.11.32"
+      - run: dagger develop
+        env:
+          # Engine config: Docker Hub pulls go through the mirrors in .github/xdg/dagger/engine.json.
+          XDG_CONFIG_HOME: ${{ github.workspace }}/.github/xdg
+          # Engine from the GHCR mirror by digest (gainratio/ci docs/dagger-modules.md).
+          _EXPERIMENTAL_DAGGER_RUNNER_HOST: image://ghcr.io/gainratio/mirror/registry.dagger.io/engine:v0.21.8@sha256:c9c1a0a6546380983d42e8d75adde070a2a0935c54b498d8bc9045d9cb2ee336
+      - run: uv sync --frozen --all-groups --directory .dagger
+        env:
+          UV_PYTHON: "3.13"
+      - run: uv run --directory .dagger python -m ci.host_engine
+        env:
+          UV_PYTHON: "3.13"
+          # Engine config: Docker Hub pulls go through the mirrors in .github/xdg/dagger/engine.json.
+          XDG_CONFIG_HOME: ${{ github.workspace }}/.github/xdg
+          # Engine from the GHCR mirror by digest (gainratio/ci docs/dagger-modules.md).
+          _EXPERIMENTAL_DAGGER_RUNNER_HOST: image://ghcr.io/gainratio/mirror/registry.dagger.io/engine:v0.21.8@sha256:c9c1a0a6546380983d42e8d75adde070a2a0935c54b498d8bc9045d9cb2ee336
   fleet:
     name: Dagger fleet policy
-    needs: dagger
+    needs: [dagger, host-engine]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20

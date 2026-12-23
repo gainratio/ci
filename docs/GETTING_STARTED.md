@@ -45,7 +45,7 @@ dagger develop                          # generates .dagger/sdk (about 10 s)
 uv run --directory .dagger poe gate     # lint, types, complexity, tests, coverage
 ```
 
-Success ends with `569 passed` and a coverage table with `TOTAL ... 97.89%`, and no
+Success ends with `610 passed` and a coverage table with `TOTAL ... 97.28%`, and no
 `Error:` line. Took 1 min 12 s on the fresh clone (most of it is uv installing packages the
 first time).
 
@@ -63,7 +63,8 @@ This is the same call the `Dagger` job in `.github/workflows/dagger.yml` makes. 
 root `poe gate`, the dependency audit, the foundation module's repository checks (actionlint,
 Zizmor, Gitleaks over the full history), and both consumer fixtures under `tests/dagger/`.
 Success prints `central Dagger gate passed`. Recent hosted runs take about 6 minutes with a
-warm cache; a cold clone takes longer.
+warm cache; a cold clone takes longer. The same workflow also runs the required
+`Dagger host engine` job for the host-only module tests and clean SDK regeneration.
 
 The daily cross-repo check is `dagger call fleet --github-token=env:GITHUB_TOKEN`. It needs a
 token that can read the admin settings of every consumer repo (see
@@ -83,7 +84,7 @@ token that can read the admin settings of every consumer repo (see
 | `modules/cloudflare-pages/` | Shared module: Cloudflare Pages deploy, live check and rollback. |
 | `modules/python-package/` | Shared module: Python wheel and sdist build and checks. |
 | `tests/dagger/*_consumer/` | Tiny Python and TypeScript modules that install the shared modules, to prove they work from both languages. |
-| `.github/workflows/` | Five thin workflows; each only checks out and calls Dagger. |
+| `.github/workflows/` | Five thin workflows; every job is Dagger transport except the reviewed host-engine test tier. |
 
 Each module under `modules/` is its own Python project with its own `.dagger/pyproject.toml`,
 tests and `poe gate`.
@@ -146,10 +147,12 @@ Changing a rule for consumer repos works the same way, with the code in
   Keep the branch short-lived; delete it after merge.
 - **Commit and PR titles** use Conventional Commits with the module as scope, for example
   `fix(python-package): accept ZIP64 wheels`.
-- **CI** runs one required check, `Dagger` (`dagger call ci`). Branch protection requires it
-  to pass. After merge, `main` also runs the cross-repo check.
+- **CI** runs two required checks for this repository: `Dagger` (`dagger call ci`) and
+  `Dagger host engine` (the host-only test tier). Branch protection requires both to pass.
+  Consumer repositories still require only `Dagger`. After merge, `main` also runs the
+  cross-repo check.
 - **Reviewers look for:** a test that failed before the change; no drop in coverage or
   complexity grade; typed inputs (`dagger.Directory`, `dagger.Secret`) at every public Dagger
-  function; no new workflow steps outside Dagger; and a CHANGELOG line for anything a
-  consumer would notice.
+  function; no new workflow steps outside Dagger except the reviewed host-engine tier; and a
+  CHANGELOG line for anything a consumer would notice.
 - Dependabot PRs are reviewed by hand and never auto-merged.

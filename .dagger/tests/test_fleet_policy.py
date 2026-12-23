@@ -6,6 +6,8 @@ from datetime import date, timedelta
 import pytest
 
 from ci.fleet_policy import (
+    HOST_ENGINE_CONTEXT,
+    HOST_ENGINE_RUNNER_COMMAND,
     REQUIRED_MINIMUM,
     CheckApp,
     CheckRun,
@@ -2107,6 +2109,176 @@ def test_should_still_reject_look_alike_and_other_check_apps(app: CheckApp) -> N
 
     # Then it is still an independent check app
     assert [item.message for item in findings] == [f"{app.slug}#{app.app_id}"]
+
+
+# Reviewed central host-engine tier: the required Ubuntu lane that runs the six host-only
+# module tests plus clean SDK regeneration, keyed on (repo, path, job) AND an exact runner.
+HOST_ENGINE_PATH = ".github/workflows/dagger.yml"
+HOST_ENGINE_LANE = f"""
+name: Dagger
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-engine:
+    name: {HOST_ENGINE_CONTEXT}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dagger/dagger-for-github@{DAGGER}
+        with:
+          version: "0.21.8"
+      - uses: astral-sh/setup-uv@{ACTION}
+        with:
+          version: "0.11.32"
+      - run: dagger develop
+      - run: uv sync --frozen --all-groups --directory .dagger
+      - run: {HOST_ENGINE_RUNNER_COMMAND}
+"""
+
+
+def _host_engine_codes(text: str = HOST_ENGINE_LANE, *, repository: str = "ci") -> tuple[str, ...]:
+    source = SourceFile(path=HOST_ENGINE_PATH, text=text)
+    return tuple(item.code for item in validate_workflow(source, "v0.21.8", repository))
+
+
+def _host_engine_lane(old: str, new: str) -> str:
+    text = HOST_ENGINE_LANE.replace(old, new, 1)
+    assert text != HOST_ENGINE_LANE
+    return text
+
+
+def test_should_accept_the_reviewed_required_host_engine_tier() -> None:
+    # Given the allowlisted central Ubuntu lane with pinned tools and exact runner command
+    # When the workflow is evaluated in central identity
+    codes = _host_engine_codes()
+
+    # Then the required host-engine exception holds with no findings
+    assert codes == ()
+
+
+@pytest.mark.parametrize("repository", ["", "almamesh", "other"])
+def test_should_not_except_the_host_engine_tier_outside_central_identity(
+    repository: str,
+) -> None:
+    # Given the reviewed host-engine bytes in another repository identity
+    # When the workflow is evaluated
+    codes = _host_engine_codes(repository=repository)
+
+    # Then it falls back to thin ingress and cannot run shell or bypass Dagger
+    assert {"shell-step", "non-dagger-ingress"} <= set(codes)
+
+
+@pytest.mark.parametrize(
+    "runner",
+    ["macos-15", "self-hosted", "${{ matrix.os }}", "[self-hosted, ubuntu-latest]"],
+)
+def test_should_not_except_the_host_engine_tier_on_a_non_reviewed_runner(runner: str) -> None:
+    # Given the allowlisted job on an unreviewed runner
+    text = _host_engine_lane("runs-on: ubuntu-latest", f"runs-on: {runner}")
+
+    # When the workflow is evaluated
+    codes = _host_engine_codes(text)
+
+    # Then the lane is not excepted
+    assert {"workflow-schema", "shell-step"} & set(codes)
+
+
+def test_should_only_allow_reviewed_host_engine_actions() -> None:
+    # Given the host tier replaced its frozen-uv action with an unreviewed action
+    text = _host_engine_lane(f"astral-sh/setup-uv@{ACTION}", f"actions/setup-python@{ACTION}")
+
+    # When the workflow is evaluated
+    codes = _host_engine_codes(text)
+
+    # Then the action is rejected
+    assert "host-engine-action" in codes
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            '        with:\n          version: "0.21.8"\n      - uses: astral-sh/setup-uv',
+            '        with:\n          version: "0.21.8"\n          args: version\n'
+            "      - uses: astral-sh/setup-uv",
+        ),
+        (
+            f"      - uses: dagger/dagger-for-github@{DAGGER}\n"
+            '        with:\n          version: "0.21.8"\n',
+            "",
+        ),
+    ],
+)
+def test_should_require_one_pinned_install_only_dagger_cli(old: str, new: str) -> None:
+    # Given a host lane with an executing or missing Dagger installer
+    text = _host_engine_lane(old, new)
+
+    # When the workflow is evaluated
+    codes = _host_engine_codes(text)
+
+    # Then the lane cannot execute or silently omit the pinned CLI
+    assert "host-engine-dagger" in codes
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "code"),
+    [
+        (
+            "      - run: dagger develop\n",
+            "      - run: dagger develop\n        env:\n          TOKEN: ${{ secrets.CI }}\n",
+            "host-engine-credential",
+        ),
+        (
+            "    timeout-minutes: 45\n",
+            "    if: github.event_name == 'push'\n    timeout-minutes: 45\n",
+            "host-engine-required",
+        ),
+        (
+            "      - run: dagger develop\n",
+            '      - run: dagger develop\n        continue-on-error: "true"\n',
+            "host-engine-required",
+        ),
+        (
+            f"      - run: {HOST_ENGINE_RUNNER_COMMAND}\n",
+            "      - run: echo skipped\n",
+            "host-engine-runner",
+        ),
+        (
+            "    timeout-minutes: 45\n",
+            "    environment: production\n    timeout-minutes: 45\n",
+            "host-engine-environment",
+        ),
+        (
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: read\n  id-token: write\n",
+            "host-engine-permissions",
+        ),
+        (
+            "on:\n",
+            "on:\n  pull_request_target:\n",
+            "host-engine-trigger",
+        ),
+    ],
+)
+def test_should_keep_the_host_engine_tier_required_read_only_and_credential_free(
+    old: str, new: str, code: str
+) -> None:
+    # Given a host lane that tries to skip, weaken, or credential the required tier
+    text = _host_engine_lane(old, new)
+
+    # When the workflow is evaluated
+    codes = _host_engine_codes(text)
+
+    # Then the reviewed boundary rejects it
+    assert code in codes
 
 
 # Native macOS lanes: almamesh's reviewed exception to thin Dagger ingress. Linux WebKit
