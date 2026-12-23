@@ -149,8 +149,8 @@ Changing a rule for consumer repos works the same way, with the code in
   `fix(python-package): accept ZIP64 wheels`.
 - **CI** runs two required checks for this repository: `Dagger` (`dagger call ci`) and
   `Dagger host engine` (the host-only test tier). Branch protection requires both to pass.
-  Consumer repositories still require only `Dagger`. After merge, `main` also runs the
-  cross-repo check.
+  Consumer repositories keep their reviewed contexts; `agentic-context-service` also protects
+  `Security evidence` and `Showcase UI`. After merge, `main` also runs the cross-repo check.
 - **Reviewers look for:** a test that failed before the change; no drop in coverage or
   complexity grade; typed inputs (`dagger.Directory`, `dagger.Secret`) at every public Dagger
   function; no new workflow steps outside Dagger except the reviewed host-engine tier; and a

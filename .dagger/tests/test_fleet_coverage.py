@@ -161,7 +161,7 @@ def test_should_cover_every_known_ci_consumer_in_reviewed_expectations() -> None
     assert missing == ()
 
 
-@pytest.mark.parametrize("name", ["agentic-context-service", "agentic-saga", "agentic-tab-context"])
+@pytest.mark.parametrize("name", ["agentic-saga", "agentic-tab-context"])
 def test_should_hold_agentic_consumers_to_the_sole_dagger_contract(name: str) -> None:
     # Given an agentic consumer that already declares shared foundation
     # When its reviewed expectation is selected
@@ -169,6 +169,18 @@ def test_should_hold_agentic_consumers_to_the_sole_dagger_contract(name: str) ->
 
     # Then it gets the full consumer contract with no rollout exception
     assert item.required_contexts == ("Dagger",)
+    assert item.conversation_resolution is True
+    assert item.linear_history is False
+    assert item.shared_foundation_required is True
+    assert item.grandfathered_until is None
+
+
+def test_should_hold_agentic_context_service_to_its_reviewed_checks() -> None:
+    # Given the consumer that protects Security evidence and Showcase UI as well as Dagger
+    item = expectation_for("agentic-context-service")
+
+    # Then it keeps the full consumer contract and its reviewed exact contexts
+    assert item.required_contexts == ("Dagger", "Security evidence", "Showcase UI")
     assert item.conversation_resolution is True
     assert item.linear_history is False
     assert item.shared_foundation_required is True

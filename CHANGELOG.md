@@ -35,6 +35,9 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
 
 ### Added
 
+- `agentic-context-service` now protects `Security evidence` and `Showcase UI` alongside
+  `Dagger`. The reviewed consumer expectation, fleet tests, and control-plane docs carry the
+  exact three-context contract; every other consumer stays sole-`Dagger` except `aml-filter`.
 - The fleet reader retries transient GitHub read failures with bounded backoff. `GET` is the
   only method it issues; 5xx, 408, 429, timed-out transports, and rate-limit responses retry
   at most four times, honoring `Retry-After` and `X-RateLimit-Remaining`/`X-RateLimit-Reset`

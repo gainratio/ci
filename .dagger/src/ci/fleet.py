@@ -33,7 +33,13 @@ class RepositoryResult:
 def repository_expectations(include_central: bool) -> tuple[RepositoryExpectation, ...]:
     """Return the reviewed fleet contract for the current rollout phase."""
     consumers = (
-        expectation("agentic-context-service"),
+        RepositoryExpectation(
+            name="agentic-context-service",
+            required_contexts=("Dagger", "Security evidence", "Showcase UI"),
+            linear_history=False,
+            conversation_resolution=True,
+            shared_foundation_required=True,
+        ),
         expectation("agentic-saga"),
         expectation("agentic-tab-context"),
         expectation("almamesh", grandfathered_until=date(2026, 12, 15)),
