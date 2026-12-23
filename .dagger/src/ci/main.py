@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final, Self
+from uuid import uuid4
 
 import dagger
 from dagger import check, dag, field, function, object_type
@@ -95,6 +96,12 @@ FIXTURE_MODULES: Final = (
     "tests/dagger/typescript_consumer",
 )
 FLEET_COMMAND: Final = ("uv", "run", "--directory", ".dagger", "python", "-m", "ci.fleet_cli")
+LIVE_READ_NONCE: Final = "DAGGER_CI_LIVE_NONCE"
+
+
+def _live(container: dagger.Container) -> dagger.Container:
+    """Bust Dagger's content cache for an operation that reads live state."""
+    return container.with_env_variable(LIVE_READ_NONCE, uuid4().hex)
 
 
 @object_type
@@ -110,7 +117,7 @@ class Ci:
         instance.source = workspace.directory("/", exclude=SOURCE_EXCLUDES)
         return instance
 
-    @function
+    @function(cache="never")  # type: ignore[call-overload,untyped-decorator]  # SDK stub gap
     @check
     async def ci(self, github_token: dagger.Secret, repository: str, commit_sha: str = "") -> str:
         """Run canonical quality, security, and composition gates."""
@@ -120,7 +127,7 @@ class Ci:
         await self._module_fixtures()
         return "central Dagger gate passed"
 
-    @function
+    @function(cache="never")  # type: ignore[call-overload,untyped-decorator]  # SDK stub gap
     async def security(
         self, github_token: dagger.Secret, repository: str, commit_sha: str = ""
     ) -> str:
@@ -128,27 +135,27 @@ class Ci:
         await self._security(commit_sha, repository, github_token)
         return "central Dagger security gate passed"
 
-    @function
+    @function(cache="never")  # type: ignore[call-overload,untyped-decorator]  # SDK stub gap
     async def fleet(self, github_token: dagger.Secret, include_central: bool = False) -> str:
         """Fail closed on authoritative exact-main fleet evidence."""
         command = list(FLEET_COMMAND)
         if include_central:
             command.append("--include-central")
-        scan = self._repository().with_secret_variable("GITHUB_TOKEN", github_token)
+        scan = _live(self._repository().with_secret_variable("GITHUB_TOKEN", github_token))
         await scan.with_exec(command).sync()
         return "authoritative Dagger fleet policy passed"
 
-    @function
+    @function(cache="never")  # type: ignore[call-overload,untyped-decorator]  # SDK stub gap
     async def image_mirror(self, github_token: dagger.Secret) -> str:
         """Copy every manifest image to the GHCR mirror by digest and prove each copy."""
-        tools = self._mirror_tools().with_secret_variable("GITHUB_TOKEN", github_token)
+        tools = _live(self._mirror_tools().with_secret_variable("GITHUB_TOKEN", github_token))
         tools = tools.with_exec(["sh", "-c", MIRROR_LOGIN])
         return await tools.with_exec([*MIRROR_COMMAND, "sync", MIRROR_MANIFEST]).stdout()
 
-    @function
+    @function(cache="never")  # type: ignore[call-overload,untyped-decorator]  # SDK stub gap
     async def image_mirror_verify(self) -> str:
         """Read-only: prove every pinned upstream digest still resolves."""
-        tools = self._mirror_tools()
+        tools = _live(self._mirror_tools())
         return await tools.with_exec([*MIRROR_COMMAND, "verify", MIRROR_MANIFEST]).stdout()
 
     def _mirror_tools(self) -> dagger.Container:
@@ -243,7 +250,7 @@ class Ci:
 
     def _dependency_audit(self) -> dagger.Container:
         command = ["uv", "run", "--directory", ".dagger", "poe", "audit"]
-        return self._repository().with_exec(command)
+        return _live(self._repository()).with_exec(command)
 
     def _zizmor(self, github_token: dagger.Secret) -> dagger.Container:
         # The security-only policy leaves no scheduled Dependabot config in most
@@ -261,7 +268,7 @@ class Ci:
             "exec uv run --directory .dagger zizmor --pedantic "
             '--min-severity medium "$@"',
         ]
-        base = self._repository().with_secret_variable("GH_TOKEN", github_token)
+        base = _live(self._repository().with_secret_variable("GH_TOKEN", github_token))
         return base.with_exec(command)
 
     def _repository(self) -> dagger.Container:

@@ -14,8 +14,14 @@ def _source(name: str) -> SourceFile:
 
 
 def test_should_keep_all_central_execution_behind_thin_dagger_ingress() -> None:
-    # Given the four workflows that remain after central cutover
-    names = ("dagger.yml", "consumer-drift.yml", "dagger-security.yml", "module-canary.yml")
+    # Given the five workflows that remain after central cutover
+    names = (
+        "dagger.yml",
+        "consumer-drift.yml",
+        "dagger-security.yml",
+        "image-mirror.yml",
+        "module-canary.yml",
+    )
 
     # When every authored job is evaluated by the fleet policy itself
     findings = tuple(item for name in names for item in validate_workflow(_source(name)))

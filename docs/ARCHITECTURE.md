@@ -11,7 +11,7 @@ deploys all happen inside Dagger, so the same steps run on a laptop and in GitHu
 
 ```mermaid
 flowchart LR
-    R["9 consumer repos<br/>(almamesh, aml-filter, assay,<br/>edge-proc, edge-reco, edgeproc-core,<br/>privacy-core, agentic-saga,<br/>agentic-context-service)"] -->|"pinned 40-hex SHA in dagger.json"| PF["portfolio-foundation<br/>(guard · envelope · green-main · lineage)"]
+    R["10 consumer repos<br/>(almamesh, aml-filter, assay,<br/>edge-proc, edge-reco, edgeproc-core,<br/>privacy-core, agentic-saga,<br/>agentic-context-service, agentic-tab-context)"] -->|"pinned 40-hex SHA in dagger.json"| PF["portfolio-foundation<br/>(guard · envelope · green-main · lineage)"]
     R -->|"3 static-site repos"| CP["cloudflare-pages<br/>(deploy + live check)"]
     R -->|"4 Python package repos"| PP["python-package<br/>(audit · wheel · sdist)"]
     FL["dagger call fleet<br/>(gainratio/ci)"] -.->|"audits main, branch protection,<br/>and module pins daily"| R
@@ -24,7 +24,7 @@ For an interactive picture, open the [runtime map](architecture/index.html) (its
 
 | Path | What it is |
 |---|---|
-| `.dagger/src/ci/main.py` | The root Dagger module. Public functions: `ci`, `security`, `fleet`, `module-fixtures`. |
+| `.dagger/src/ci/main.py` | The root Dagger module. Public functions: `ci`, `security`, `fleet`, `image-mirror`, `image-mirror-verify`, `module-fixtures`. |
 | `.dagger/src/ci/fleet_policy.py` | The rules every consumer repo must follow (pure Python, no network). |
 | `.dagger/src/ci/github_fleet.py` | Reads the real state of each repo from the GitHub API and feeds it to the rules. |
 | `.dagger/src/ci/fleet.py` | The list of consumer repos and what each must have (branch protection, deadlines). |
@@ -33,7 +33,7 @@ For an interactive picture, open the [runtime map](architecture/index.html) (its
 | `modules/cloudflare-pages/` | Shared module: checks and deploys a Cloudflare Pages site, then confirms the live site serves that deployment. |
 | `modules/python-package/` | Shared module: audits, builds and checks a Python wheel and sdist. It never uploads to PyPI. |
 | `tests/dagger/python_consumer/`, `tests/dagger/typescript_consumer/` | Tiny consumer modules that prove the shared modules work from Python and TypeScript code. |
-| `.github/workflows/` | Four thin workflows that only call Dagger. |
+| `.github/workflows/` | Five thin workflows that only call Dagger. |
 
 ## Why consumers pin an exact commit
 
@@ -53,13 +53,14 @@ The full install steps, a realistic consumer flow, secrets rules and rollback ar
 
 ## Workflows
 
-Only four workflows exist:
+Only five workflows exist:
 
 | Workflow | Triggered by | Dagger function |
 |---|---|---|
 | `dagger.yml` | pull request, push to `main`, manual | `ci` (and `fleet` after a push to `main`) |
 | `consumer-drift.yml` | push to `main`, daily, manual | `fleet` |
 | `dagger-security.yml` | weekly, manual | `security` |
+| `image-mirror.yml` | pull request and push to `main` for mirror paths, weekly, manual | `image-mirror-verify` (pull request) / `image-mirror` (main) |
 | `module-canary.yml` | weekly, manual | `module-fixtures` |
 
 Each job uses exactly two pinned actions:
@@ -86,6 +87,31 @@ caller-selected source snapshot.
 The same graph runs locally and in GitHub. Hosted calls bind full-history scanning to
 `${{ github.sha }}`.
 
+### Hosted test gaps
+
+Hosted `dagger call ci` runs inside Dagger, so checks that need the host's Docker daemon or a
+host Dagger CLI are accepted gaps rather than silent skips. The six node ids in
+`HOSTED_SKIPPED_TESTS` (`.dagger/src/ci/main.py`) are deselected from the hosted module gates:
+
+- `modules/portfolio-foundation/.dagger/tests/test_guard_integration.py` (the whole file)
+- `modules/portfolio-foundation/.dagger/tests/test_artifact.py::test_should_envelope_nested_directory_and_reject_unexpected_input`
+- `modules/portfolio-foundation/.dagger/tests/test_artifact.py::test_should_reject_symlink_and_preserve_control_filename_in_evidence`
+- `modules/portfolio-foundation/.dagger/tests/test_bootstrap.py::test_should_bootstrap_clean_module_before_frozen_sync`
+- `modules/portfolio-foundation/.dagger/tests/test_source_integration.py::test_should_bind_exact_nested_public_tree_and_reject_tampering`
+- `modules/cloudflare-pages/.dagger/tests/test_deploy_contract.py::test_should_run_real_dagger_mock_provider_contract`
+
+The first five belong to `modules/portfolio-foundation` and the last to
+`modules/cloudflare-pages`. They need host Docker (`gitleaks` via `docker run`) or a host
+Dagger CLI working in a temporary directory; a nested CLI resolves paths against the
+container workdir instead. Hosted CI still runs Gitleaks through the foundation's `guard`.
+
+The root gate also skips
+`.dagger/tests/test_module_fixtures.py::test_should_regenerate_clean_clients_without_tracked_drift`
+when `git` and `dagger` are not both on `PATH`. The hosted root-gate container has neither,
+so clean generated-client regeneration is proven only where both tools are installed. Run
+all of these locally with each module's `poe gate` and the root `poe gate` on a host that has
+Docker and Dagger 0.21.8.
+
 ## What `dagger call fleet` checks
 
 `fleet` reads the exact current `main` of every consumer repo from GitHub (plus this repo
@@ -93,6 +119,7 @@ with `--include-central`). The consumers are:
 
 - `agentic-context-service`
 - `agentic-saga`
+- `agentic-tab-context`
 - `almamesh`
 - `aml-filter`
 - `assay`
@@ -165,7 +192,9 @@ Locally, `gh auth token` usually works for your own repos.
 
 This is a control-plane repository, not a template catalog. It publishes no reusable
 workflows, composite actions or copyable CI templates (older ones were retired; they remain in
-Git history and old tags, see [CHANGELOG](../CHANGELOG.md)). Consumer-specific application
+Git history and old tags, see [CHANGELOG](../CHANGELOG.md)). The `ci-v*` tags are legacy
+markers for that retired catalog, not Dagger module releases; the current stack is consumed
+only at full 40-character commits. Consumer-specific application
 builds stay in each consumer; consumers compose the foundation, Pages and Python package
 modules instead of copying shared release mechanics. Privileged publisher jobs stay source-free
 and use official registry actions outside Dagger. Dependabot may propose dependency updates,

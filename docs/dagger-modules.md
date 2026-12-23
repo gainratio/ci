@@ -681,11 +681,11 @@ before the candidate bytes are downloaded, so nothing is trusted before the proo
 
 ## Release status
 
-All 9 `gainratio` consumer repositories (`agentic-context-service`, `agentic-saga`, `almamesh`,
-`aml-filter`, `assay`, `edge-proc`, `edge-reco`, `edgeproc-core`, and `privacy-core`) are
-enrolled on the shared Dagger modules (`portfolio-foundation`, `cloudflare-pages`, and
-`python-package`) at pinned 40-character `gainratio/ci` commits, verified continuously by
-`dagger call fleet`.
+All 10 `gainratio` consumer repositories (`agentic-context-service`, `agentic-saga`,
+`agentic-tab-context`, `almamesh`, `aml-filter`, `assay`, `edge-proc`, `edge-reco`,
+`edgeproc-core`, and `privacy-core`) are enrolled on the shared Dagger modules
+(`portfolio-foundation`, `cloudflare-pages`, and `python-package`) at pinned 40-character
+`gainratio/ci` commits, verified continuously by `dagger call fleet`.
 
 Shipped and active across the fleet:
 
@@ -700,4 +700,6 @@ Shipped and active across the fleet:
 
 The legacy reusable GitHub workflow and composite-action catalog is retired and removed from
 `main`; any live workflow referencing a retired `gainratio/ci` reusable control is rejected by
-`fleet`.
+`fleet`. The old `ci-v*` Git tags point at that retired catalog, not at the Dagger stack; do
+not install a module from a tag. The current stack is consumed only at full 40-character
+commits, and a consumer's reviewed `pin` is its release identity.

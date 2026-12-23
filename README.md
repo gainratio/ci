@@ -2,7 +2,7 @@
 
 The shared CI code for Harish Seshadri's own repositories: three Dagger modules they install, and a daily check that each repo still runs its CI the same way.
 
-**Try it without cloning:** `dagger -m github.com/gainratio/ci/modules/portfolio-foundation@212ebda9af58a1321221e5d7ab530b378e91a011 functions`
+**Try it without cloning:** `dagger -m github.com/gainratio/ci/modules/portfolio-foundation@0021330994f647c6440d3b0e434ec99534e6335d functions`
 
 [Dagger](https://dagger.io) runs CI steps as code inside containers, so the same steps run on
 a laptop and in GitHub Actions. Harish's projects (almamesh, aml-filter, assay, edge-proc,
@@ -28,13 +28,13 @@ aml-filter's, as it is today:
 "dependencies": [
   {
     "name": "cloudflare-pages",
-    "source": "github.com/gainratio/ci/modules/cloudflare-pages@8420264d5560b0817579d9c5323ae3a69ce4558d",
-    "pin": "8420264d5560b0817579d9c5323ae3a69ce4558d"
+    "source": "github.com/gainratio/ci/modules/cloudflare-pages@9bb3f59264ff73ea48576108ac8567c394bb334f",
+    "pin": "9bb3f59264ff73ea48576108ac8567c394bb334f"
   },
   {
     "name": "foundation",
-    "source": "github.com/gainratio/ci/modules/portfolio-foundation@8420264d5560b0817579d9c5323ae3a69ce4558d",
-    "pin": "8420264d5560b0817579d9c5323ae3a69ce4558d"
+    "source": "github.com/gainratio/ci/modules/portfolio-foundation@9bb3f59264ff73ea48576108ac8567c394bb334f",
+    "pin": "9bb3f59264ff73ea48576108ac8567c394bb334f"
   }
 ]
 ```
@@ -56,12 +56,15 @@ Upgrading is a pull request in the consumer that changes the commit in both `sou
 
 ## Try it
 
-You need Docker and [Dagger 0.21.8](https://docs.dagger.io/install).
+You need Docker and [Dagger 0.21.8](https://docs.dagger.io/install). Each command below uses
+a fixed 40-character commit; the example was current on `main` when it was written. Resolve
+the current `main` commit for your own install as shown in
+[Using the modules](docs/dagger-modules.md#quickstart).
 
 1. List what the foundation module offers, straight from GitHub (about 15 seconds):
 
    ```bash
-   dagger -m github.com/gainratio/ci/modules/portfolio-foundation@212ebda9af58a1321221e5d7ab530b378e91a011 functions
+   dagger -m github.com/gainratio/ci/modules/portfolio-foundation@0021330994f647c6440d3b0e434ec99534e6335d functions
    ```
 
    ```text
@@ -82,7 +85,7 @@ You need Docker and [Dagger 0.21.8](https://docs.dagger.io/install).
 
    ```bash
    export GITHUB_TOKEN="$(gh auth token)"
-   dagger -m github.com/gainratio/ci/modules/portfolio-foundation@212ebda9af58a1321221e5d7ab530b378e91a011 \
+   dagger -m github.com/gainratio/ci/modules/portfolio-foundation@0021330994f647c6440d3b0e434ec99534e6335d \
      call green-main --github-token=env:GITHUB_TOKEN --repository=gainratio/aml-filter serialization
    ```
 
@@ -98,14 +101,16 @@ You need Docker and [Dagger 0.21.8](https://docs.dagger.io/install).
    `commit_sha` is aml-filter's current `main`, and the `Dagger` check passed on it. If the
    check had not passed, the call would fail instead of returning.
 
-3. Run this repo's own checks from a clone (about 8 minutes):
+3. Run this repo's own checks from a clone (about 6-8 minutes):
 
    ```bash
    git clone https://github.com/gainratio/ci && cd ci
    dagger call ci --github-token=env:GITHUB_TOKEN --repository=gainratio/ci
    ```
 
-   Success ends with `central Dagger gate passed`.
+   Success ends with `central Dagger gate passed`. The containers are built for
+   `linux/amd64`; on an Apple-silicon Mac enable Docker Desktop's Rosetta emulation first
+   (see [Getting started](docs/GETTING_STARTED.md#1-prerequisites)).
 
 ## Under the hood (for developers)
 
@@ -138,6 +143,9 @@ failure, not a skip.
   PyPI, Dagger 0.21.8. You can read and borrow from them, but there is no support promise.
 - **No reusable GitHub workflows or composite actions.** The old ones were removed; they
   are in Git history and old tags only.
+- **No version tags for the Dagger stack.** The old `ci-v*` tags mark the retired
+  reusable-workflow catalog, not these modules. Install a module at a full 40-character
+  commit; that commit is the release identity.
 - **It never publishes anything.** No package, tag or registry upload comes from this repo.
   `python-package` builds a package; publishing is a separate job in the consumer.
 - **No automatic upgrades.** Consumers stay on their pinned commit until someone opens a PR.
@@ -164,7 +172,7 @@ change.
 
 - [Getting started](docs/GETTING_STARTED.md): set up, run the checks, make a first change,
   open a PR.
-- [Architecture](docs/ARCHITECTURE.md): the four workflows, exactly what `ci` and `fleet`
+- [Architecture](docs/ARCHITECTURE.md): the five workflows, exactly what `ci` and `fleet`
   check, the allowed publishing exceptions, and the token `fleet` needs.
 - [Interactive runtime map](docs/architecture/index.html).
 - [Using the modules](docs/dagger-modules.md): installing at an exact commit, a full

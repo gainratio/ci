@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import json
@@ -25,7 +26,7 @@ from ci.fleet_policy import (
     validate_workflow,
 )
 from ci.github_fleet import AppPayload, CheckPayload, required_scope, to_check_run
-from ci.main import PYTHON_IMAGE, SOURCE_EXCLUDES, UV_IMAGE, Ci
+from ci.main import LIVE_READ_NONCE, PYTHON_IMAGE, SOURCE_EXCLUDES, UV_IMAGE, Ci
 
 ROOT = Path(__file__).parents[2]
 
@@ -136,6 +137,10 @@ class FakeGraphContainer:
         self.operations.append(("mounted-cache", path, cache))
         return self
 
+    def with_env_variable(self, name: str, value: str) -> FakeGraphContainer:
+        self.operations.append(("env", name, value))
+        return self
+
     async def sync(self) -> None:
         self.operations.append(("sync",))
 
@@ -188,6 +193,52 @@ def test_should_pin_every_base_image_by_digest() -> None:
 
     # Then no mutable image tag controls CI execution
     assert all(pinned)
+
+
+LIVE_ROOT_FUNCTIONS = ("ci", "security", "fleet", "image_mirror", "image_mirror_verify")
+
+
+def test_should_not_cache_root_functions_that_read_live_state() -> None:
+    # Given the public root graph that reads live GitHub or registry evidence
+    tree = ast.parse((ROOT / ".dagger" / "src" / "ci" / "main.py").read_text())
+    root = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Ci")
+    methods = {
+        node.name: node
+        for node in root.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+    # When each live function's Dagger cache setting is read
+    caches = {name: _cache_value(methods[name]) for name in LIVE_ROOT_FUNCTIONS}
+
+    # Then a repeat call must re-read GitHub or the mirror instead of replaying a cached result
+    assert caches == dict.fromkeys(LIVE_ROOT_FUNCTIONS, "never")
+
+
+def _cache_value(method: ast.FunctionDef | ast.AsyncFunctionDef) -> object:
+    decorator = next(item for item in method.decorator_list if isinstance(item, ast.Call))
+    cache = next(item.value for item in decorator.keywords if item.arg == "cache")
+    return cache.value if isinstance(cache, ast.Constant) else None
+
+
+def _live_nonces(operations: list[tuple[object, ...]]) -> list[str]:
+    return [
+        cast(str, item[2]) for item in operations if item[0] == "env" and item[1] == LIVE_READ_NONCE
+    ]
+
+
+def test_should_use_a_fresh_cache_buster_for_each_live_container_read() -> None:
+    # Given two reads of the same live state
+    first: list[tuple[object, ...]] = []
+    second: list[tuple[object, ...]] = []
+    main_module._live(cast(dagger.Container, FakeGraphContainer(first)))
+    main_module._live(cast(dagger.Container, FakeGraphContainer(second)))
+
+    # When the container cache keys are compared
+    # Then each read carries a different nonce, so a cached command cannot replay old evidence
+    assert len(_live_nonces(first)) == 1
+    assert len(_live_nonces(second)) == 1
+    assert _live_nonces(first) != _live_nonces(second)
 
 
 def test_should_give_zizmor_explicit_workflow_inputs() -> None:
@@ -330,6 +381,7 @@ def test_should_forward_optional_central_fleet_flag(monkeypatch: pytest.MonkeyPa
     # Then
     assert first == second == "authoritative Dagger fleet policy passed"
     _assert_fleet_commands(operations)
+    assert len(_live_nonces(operations)) == 2
 
 
 @pytest.mark.parametrize("commit_sha", ["a" * 39, "A" * 40])
@@ -476,6 +528,7 @@ def _assert_graph_lanes(operations: list[tuple[object, ...]], token: dagger.Secr
     assert any("gate" in command for command in commands)
     assert any("audit" in command for command in commands)
     assert any("zizmor" in " ".join(command) for command in commands)
+    assert len(_live_nonces(operations)) >= 2  # dependency audit and zizmor
 
 
 def _assert_fleet_commands(operations: list[tuple[object, ...]]) -> None:
