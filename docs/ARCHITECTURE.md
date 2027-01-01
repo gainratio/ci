@@ -1,13 +1,18 @@
 # Architecture
 
-This repo is the shared CI for Harish's repositories. It has two jobs:
+This page explains how the scripts are put together, what runs on every change, and what the daily
+check of our ten projects looks for.
 
-1. Ship reusable Dagger modules that other repos install at an exact commit.
-2. Check, every day, that each of those repos still runs its CI the agreed way.
+This repo has two jobs:
 
-The rule behind both: **GitHub Actions only delivers events; Dagger runs everything.** A
-workflow file checks out the code and calls one Dagger function. Tests, builds, scans and
-deploys all happen inside Dagger, so the same steps run on a laptop and in GitHub.
+1. Hold the build scripts that our projects share. They come as three [Dagger](https://dagger.io)
+   modules, and each project installs the ones it needs at an exact commit.
+2. Check, every day, that each of those projects still runs its builds the agreed way.
+
+The rule behind both: **GitHub Actions only starts things; Dagger does the work.** A workflow file
+checks out the code and calls one Dagger function. Tests, builds, scans and deploys all happen inside
+Dagger, so the same steps run on a laptop and on GitHub. A few reviewed jobs are allowed to run outside
+Dagger. They are listed under [Jobs that run outside Dagger](#jobs-that-run-outside-dagger).
 
 ```mermaid
 flowchart LR
@@ -29,9 +34,10 @@ For an interactive picture, open the [runtime map](architecture/index.html) (its
 | `.dagger/src/ci/github_fleet.py` | Reads the real state of each repo from the GitHub API and feeds it to the rules. |
 | `.dagger/src/ci/fleet.py` | The list of consumer repos and what each must have (branch protection, deadlines). |
 | `.dagger/src/ci/fleet_coverage.py` | Finds every repo that pins a module from here, so none is left unchecked. |
-| `modules/portfolio-foundation/` | Shared module: exact source identity, repo safety checks, artifact envelopes, "is `main` green at this SHA" evidence, and release lineage checks for publisher jobs. |
-| `modules/cloudflare-pages/` | Shared module: checks and deploys a Cloudflare Pages site, then confirms the live site serves that deployment. |
-| `modules/python-package/` | Shared module: audits, builds and checks a Python wheel and sdist. It never uploads to PyPI. |
+| `modules/portfolio-foundation/` | Shared module: exact source identity, repo safety checks, artifact envelopes, "is `main` green at this SHA" evidence, and release lineage checks for publisher jobs. Used by all ten projects. |
+| `modules/cloudflare-pages/` | Shared module: checks and deploys a Cloudflare Pages site, then confirms the live site serves that deployment. Used by `almamesh`, `aml-filter` and `edge-reco`. |
+| `modules/python-package/` | Shared module: audits, builds and checks a Python wheel and sdist. It never uploads to PyPI. Used by `agentic-context-service`, `agentic-saga`, `edge-proc` and `edgeproc-core`. |
+| `mirror/images.json` | The container images our builds pull, each with its exact digest and the address of our copy (`ghcr.io/gainratio/mirror/...`). The tests fail if a shared module pulls an image that isn't on this list. |
 | `tests/dagger/python_consumer/`, `tests/dagger/typescript_consumer/` | Tiny consumer modules that prove the shared modules work from Python and TypeScript code. |
 | `.github/workflows/` | Five thin workflows; every job is Dagger transport except the reviewed host-engine test tier. |
 
@@ -88,6 +94,8 @@ caller-selected source snapshot.
 - actionlint
 - Zizmor, failing on medium or high findings
 - Gitleaks over both the exact source snapshot and complete Git history
+- each shared module's own tests, and the two tiny consumer modules that install them from Python and
+  TypeScript
 
 The same graph runs locally and in GitHub. Hosted calls bind full-history scanning to
 `${{ github.sha }}`.
@@ -172,6 +180,18 @@ GitGuardian is allowed only as a non-required advisory observer.
 
 The consumer list lives in `.dagger/src/ci/fleet.py`.
 
+### Jobs that run outside Dagger
+
+The daily check fails if a job runs outside Dagger and isn't one of these reviewed ones:
+
+- **`Dagger host engine`** in this repo. It tests Docker and the Dagger command line themselves, which
+  can't be done from inside a container ([details](#hosted-host-engine-tier)).
+- **Four macOS jobs in `almamesh`**: `webkit-memory`, `webkit-travel`, `webkit-portable` and
+  `safari-smoke`. They test the app in Safari and in WebKit, Safari's engine, on a real Mac. GitHub's
+  Mac machines can't run containers, so these can't run in Dagger. The list is `NATIVE_MACOS_LANES`
+  in `.dagger/src/ci/fleet_policy.py`.
+- **The upload steps around a release**, described next.
+
 ### Approved transport exceptions
 
 The policy recognizes only two non-Dagger transports around a release candidate:
@@ -186,7 +206,10 @@ step from `portfolio-foundation` (`publisher-lineage` finding otherwise; see
 [Publisher lineage](dagger-modules.md#publisher-lineage)). Publisher bridges reject checkout, setup, install, build, test, free-form shell, mutable
 references, excess permissions, wrong artifact identity, and missing provenance.
 
-This repository does not publish packages and its CI never dispatches a registry mutation.
+This repository does not publish packages. The one thing its CI uploads is a copy of each container
+image in `mirror/images.json`. `image-mirror.yml` pushes them to `ghcr.io/gainratio/mirror/...` once a
+week and after a merge that changes the list
+([Pull images from the GHCR mirror](dagger-modules.md#pull-images-from-the-ghcr-mirror)).
 
 ## The `fleet` token
 

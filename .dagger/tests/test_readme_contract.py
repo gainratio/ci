@@ -1,22 +1,46 @@
+"""The landing page stays short, plain and true, and every document is a few clicks away."""
+
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+from typing import Final
 
-ROOT = Path(__file__).parents[2]
-README = ROOT / "README.md"
+from ci.fleet import repository_expectations
 
-SECTIONS = (
-    "## How a repo uses it",
+ROOT: Final = Path(__file__).parents[2]
+README: Final = ROOT / "README.md"
+SECTIONS: Final = (
     "## Try it",
-    "## How it works",
+    "## Use it in your own project",
+    "## When to use it",
     "## What it does not do",
-    "## Develop",
-    "## More detail",
-    "## License",
+    "## Learn more",
 )
-MODULES = ("portfolio-foundation", "cloudflare-pages", "python-package")
-BANNED = (
+MODULES: Final = ("portfolio-foundation", "cloudflare-pages", "python-package")
+#: Past about this many words a first-time reader gives up. The detail belongs in docs/.
+MAX_PROSE_WORDS: Final = 600
+#: English for the repository counts the README can spell out.
+NUMBER_WORDS: Final = (
+    *("Zero", "One", "Two", "Three", "Four", "Five", "Six"),
+    *("Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"),
+)
+#: Fine further down, but a newcomer would have to look these up on the first screen.
+OPENING_JARGON: Final = (
+    "artifact",
+    "ci",
+    "digest",
+    "ghcr",
+    "ingress",
+    "module",
+    "oidc",
+    "pin",
+    "provenance",
+    "sha",
+    "workflow",
+)
+BANNED: Final = (
     "northstar",
     "seam",
     "lego",
@@ -31,6 +55,9 @@ BANNED = (
     "blazing",
     "enterprise-grade",
     "seamless",
+    "deterministic",
+    "governed",
+    "first-class",
     "tl;dr",
 )
 
@@ -41,57 +68,97 @@ def _prose(text: str) -> str:
     return re.sub(r"\]\([^)]*\)", "]", without_code).lower()
 
 
-def test_should_open_with_name_and_plain_audience_sentence() -> None:
-    # Given the repository landing page
-    lines = README.read_text().splitlines()
+def _found(words: tuple[str, ...], prose: str) -> list[str]:
+    return [word for word in words if re.search(rf"\b{re.escape(word)}s?\b", prose)]
 
-    # When a reader sees only the first three lines
-    title, blank, sentence = lines[0], lines[1], lines[2]
 
-    # Then it names the repo and says plainly who it is for and what it holds
+def _section(heading: str) -> str:
+    return README.read_text().split(f"{heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def _linked_files(page: Path) -> set[Path]:
+    targets = re.findall(r"\]\(([^)#\s]+)", page.read_text())
+    return {(page.parent / target).resolve() for target in targets if "://" not in target}
+
+
+def _reachable(start: Path) -> set[Path]:
+    found, queue = {start}, [start]
+    while queue:
+        page = queue.pop()
+        new = _linked_files(page) - found if page.suffix == ".md" and page.is_file() else set()
+        found |= new
+        queue.extend(new)
+    return found
+
+
+def test_should_open_with_who_it_is_for_in_words_anyone_knows() -> None:
+    # Given everything above the first command
+    title, opening = README.read_text().split("\n## ", 1)[0].split("\n\n", 1)
+
+    # When a newcomer reads it
+    unexplained = _found(OPENING_JARGON, _prose(opening))
+
+    # Then it says what this is and who it is for, and nothing needs looking up
     assert title == "# gainratio/ci"
-    assert blank == ""
-    assert "Harish Seshadri's own repositories" in sentence
-    assert "Dagger modules" in sentence
+    assert opening.startswith("The build, test and release scripts that our own projects share.")
+    assert f"{NUMBER_WORDS[len(repository_expectations(False))]} of our projects" in opening
+    assert unexplained == []
 
 
 def test_should_keep_sections_in_the_agreed_order() -> None:
     # Given the landing page headings
+    headings = re.findall(r"^## .+$", README.read_text(), flags=re.MULTILINE)
+
+    # When they are read top to bottom
+    # Then trying it comes first, and nothing else has crept in
+    assert tuple(headings) == SECTIONS
+
+
+def test_should_stay_short_enough_to_read_in_one_go() -> None:
+    # Given the README without its commands, link targets, bullets and table lines
+    words = re.findall(r"\w[\w'-]*", _prose(README.read_text()))
+
+    # When its length is measured
+    # Then it is a landing page, not a manual
+    assert len(words) <= MAX_PROSE_WORDS
+
+
+def test_should_name_every_module_and_the_version_they_need() -> None:
+    # Given the landing page and the engine version the modules are built for
     text = README.read_text()
+    engine = json.loads((ROOT / "dagger.json").read_text())["engineVersion"].removeprefix("v")
 
-    # When the required sections are located
-    positions = [text.find(heading + "\n") for heading in SECTIONS]
-
-    # Then every section exists, in order, with technical links above the first one
-    assert all(position >= 0 for position in positions)
-    assert positions == sorted(positions)
-    assert 0 <= text.find("**Technical docs:**") < positions[0]
+    # When a reader looks for what they can use and what to install first
+    # Then each module and the exact Dagger version are there
+    assert all(f"`{module}`" in text for module in MODULES)
+    assert f"[Dagger {engine}]" in text
 
 
-def test_should_state_true_facts_about_modules_and_checks() -> None:
-    # Given the landing page
-    text = README.read_text()
+def test_should_name_the_only_thing_this_repo_uploads() -> None:
+    # Given the workflows that are allowed to write to a registry
+    workflows = (ROOT / ".github" / "workflows").glob("*.yml")
+    writers = [path.name for path in workflows if "packages: write" in path.read_text()]
 
-    # When the reader looks for what the repo ships and how to run it
-    required = (*MODULES, "dagger call ci", "Dagger 0.21.8", "dagger.json", '"pin"')
+    # When the README says what the repo does not publish
+    limits = _section("## What it does not do")
 
-    # Then every shared module and the real local command are named
-    assert all(fragment in text for fragment in required)
+    # Then the one exception is stated next to it
+    assert writers == ["image-mirror.yml"]
+    assert "copies of the container images" in limits
 
 
-def test_should_link_every_technical_document() -> None:
-    # Given every document under docs/ plus the changelog
-    text = README.read_text()
-    documents = sorted(path.relative_to(ROOT).as_posix() for path in ROOT.glob("docs/**/*.md"))
+def test_should_reach_every_document_by_following_links() -> None:
+    # Given every document in the repository
+    documents = {path.resolve() for path in ROOT.glob("docs/**/*.md")}
+    wanted = {*documents, ROOT / "docs/architecture/index.html", ROOT / "CHANGELOG.md"}
 
-    # When the README link targets are collected
-    targets = set(re.findall(r"\]\(([^)#]+)", text))
+    # When a reader starts at the README and follows links
+    reachable = _reachable(README)
 
-    # Then nothing technical is orphaned
-    expected = {*documents, "docs/architecture/index.html", "CHANGELOG.md", "LICENSE"}
-    assert "docs/ARCHITECTURE.md" in documents
-    assert "docs/GETTING_STARTED.md" in documents
-    assert expected <= targets
+    # Then nothing is orphaned and no link is dead
+    assert ROOT / "docs/GETTING_STARTED.md" in documents
+    assert wanted - reachable == set()
+    assert [path for path in reachable if not path.exists()] == []
 
 
 def test_should_avoid_internal_jargon_and_hype_in_prose() -> None:
@@ -99,7 +166,5 @@ def test_should_avoid_internal_jargon_and_hype_in_prose() -> None:
     prose = _prose(README.read_text())
 
     # When banned vocabulary is searched as whole words
-    found = [word for word in BANNED if re.search(rf"\b{re.escape(word)}s?\b", prose)]
-
     # Then the prose reads as plain English
-    assert found == []
+    assert _found(BANNED, prose) == []

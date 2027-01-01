@@ -9,7 +9,7 @@ from ci.main import HOSTED_SKIPPED_TESTS
 
 ROOT = Path(__file__).parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
-CONSUMER_DOCS = ("README.md", "docs/ARCHITECTURE.md", "docs/dagger-modules.md")
+CONSUMER_DOCS = ("docs/ARCHITECTURE.md", "docs/dagger-modules.md")
 
 
 def _text(path: str) -> str:
@@ -28,7 +28,6 @@ def test_should_derive_the_documented_consumer_count_and_names() -> None:
 
     # When the docs are compared with the reviewed fleet
     # Then every consumer is named and each count is the derived one
-    assert f"{count} consumer repos" in docs["README.md"]
     assert f"{count} consumer repos" in docs["docs/ARCHITECTURE.md"]
     assert f"All {count} `gainratio` consumer repositories" in docs["docs/dagger-modules.md"]
     assert all(consumer in text for text in docs.values() for consumer in consumers)
@@ -54,7 +53,6 @@ def test_should_derive_the_documented_workflow_inventory() -> None:
     assert all(f"`{workflow}`" in architecture for workflow in workflows)
     assert "Five thin workflows" in architecture
     assert "Five thin workflows" in _text("docs/GETTING_STARTED.md")
-    assert "the five workflows" in _text("README.md")
 
 
 def test_should_document_every_hosted_skipped_entry() -> None:

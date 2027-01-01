@@ -1,8 +1,11 @@
 # Getting started
 
-From a fresh clone to a green local build and your first change. Every command here was run
-from a fresh clone on 25 Sep 2026 on macOS Apple silicon with Docker Desktop's Rosetta x86_64
-emulation enabled; times are from that run.
+This page takes you from a fresh clone of this repo to passing tests, and then through your first
+change. To use our scripts in your own project instead, read
+[How to use the shared scripts](dagger-modules.md).
+
+Every command here was run from a fresh clone on 25 Sep 2026 on macOS Apple silicon with Docker
+Desktop's Rosetta x86_64 emulation enabled; times are from that run.
 
 ## 1. Prerequisites
 
@@ -28,8 +31,9 @@ Traps we hit:
   `--commit-sha=$(git rev-parse HEAD)`. The working tree must be clean and match that commit.
 - **`ci` also runs files you have not committed yet**, including new tests. A test that
   fails there but not in your editor is usually a new file you forgot about.
-- **The CI containers are `linux/amd64`.** Every container requested by the root graph and
-  the shared modules uses that platform, including on a native ARM host. On an Apple-silicon
+- **The CI containers are `linux/amd64`.** Every container that this repo's own check, the
+  `cloudflare-pages` module and the `python-package` module ask for uses that platform, including
+  on a native ARM host. (`portfolio-foundation` runs natively.) On an Apple-silicon
   Mac, enable Docker Desktop's "Use Rosetta for x86_64/amd64 emulation on Apple Silicon"
   setting (or use another x86-capable engine). Without it, those containers run under QEMU
   and `dagger call ci` can stop at `ruff check` with
@@ -45,9 +49,8 @@ dagger develop                          # generates .dagger/sdk (about 10 s)
 uv run --directory .dagger poe gate     # lint, types, complexity, tests, coverage
 ```
 
-Success ends with `610 passed` and a coverage table with `TOTAL ... 97.28%`, and no
-`Error:` line. Took 1 min 12 s on the fresh clone (most of it is uv installing packages the
-first time).
+It worked if you see a coverage table, a line that says how many tests passed, and no `Error:`
+line. Took 1 min 12 s on the fresh clone (most of it is uv installing packages the first time).
 
 ## 3. The full check (what CI runs)
 
@@ -57,11 +60,13 @@ dagger call ci --github-token=env:GITHUB_TOKEN --repository=gainratio/ci
 ```
 
 On a clean clone of `main` that is all you need. On a branch, commit and push first, then
-add `--commit-sha=$(git rev-parse HEAD)` (see the traps above).
+add `--commit-sha=$(git rev-parse HEAD)` (see the traps above). You always have to name the
+repository; there is no default. CI passes its own `github.repository`.
 
 This is the same call the `Dagger` job in `.github/workflows/dagger.yml` makes. It runs the
-root `poe gate`, the dependency audit, the foundation module's repository checks (actionlint,
-Zizmor, Gitleaks over the full history), and both consumer fixtures under `tests/dagger/`.
+root `poe gate`, each shared module's own checks, the dependency audit, the foundation module's
+repository checks (actionlint and Gitleaks over the full history), Zizmor, and both consumer fixtures
+under `tests/dagger/`.
 Success prints `central Dagger gate passed`. Recent hosted runs take about 6 minutes with a
 warm cache; a cold clone takes longer. The same workflow also runs the required
 `Dagger host engine` job for the host-only module tests and clean SDK regeneration.
