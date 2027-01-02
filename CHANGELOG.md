@@ -120,9 +120,12 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
   action pastes into bash. Pass the value through `env:` and quote it. Test fixtures that
   pasted `${{ github.event.workflow_run.head_sha }}` into args as "compliant" now use
   `--expected-sha="$HEAD_SHA"`.
-- Per-module required-minimum pin floors: the fleet scan reports
-  `pin-below-required-minimum` for any consumer whose central module pin is not on `main` at
-  or after the reviewed floor (`portfolio-foundation` ≥ `dd19871`, hseshadr/ci#46).
+- One oldest commit that a repository may pin, the same for every shared module. The daily check
+  reports `pin-below-required-minimum` for a pin that is older, or that isn't on `main`. That commit
+  is now `03e7c5c`, where the dependency audit began to ask about every package. It used to be one
+  from September, so the daily check stayed green for a repository that still ran the audit with the
+  gaps. The minimum used to belong to one module, `portfolio-foundation`; a new module now has it
+  from its first day.
 - Reusable `portfolio-foundation` and `cloudflare-pages` Dagger modules for exact source
   identity, repository safety, deterministic artifact evidence, exact-green authorization,
   and fail-closed Pages delivery.

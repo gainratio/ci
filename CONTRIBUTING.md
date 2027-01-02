@@ -30,5 +30,5 @@ dagger call ci --github-token=env:GITHUB_TOKEN --repository=gainratio/ci --commi
 
 1. **Pin images via `mirror/images.json`**: Never reference unmirrored upstream tags; every container image must use its `ghcr.io/gainratio/mirror/...` digest and appear in `mirror/images.json`.
 2. **Preserve closed module schemas**: Public `@function` signatures on `portfolio-foundation`, `cloudflare-pages`, and `python-package` are guarded by AST schema tests (`test_public_schema.py`, `test_python_package_contract.py`) — never add generic shell/image/tag escape hatches.
-3. **Raise `REQUIRED_MINIMUM` when shipping mandatory security fixes**: Update `.dagger/src/ci/fleet_policy.py`, `.dagger/tests/test_fleet_minimum_pin.py`, and `docs/dagger-modules.md` together, then bump consumers via PR.
+3. **Raise `REQUIRED_MINIMUM` after merging a fix that every repository must run**: First move the pin in every repository. Then update `.dagger/src/ci/fleet_policy.py`, `.dagger/tests/test_fleet_minimum_pin.py`, and `docs/dagger-modules.md` together.
 4. **Security issues**: Report vulnerabilities privately per [SECURITY.md](SECURITY.md).

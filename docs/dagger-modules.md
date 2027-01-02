@@ -113,28 +113,26 @@ mutable or non-canonical dependency reference.
 
 ### Required minimum pins
 
-An exact pin is not enough on its own: a consumer can stay pinned below a fix it must have, and
-nothing breaks until a release gate trips on the old bug. Fleet policy therefore keeps a
-reviewed floor per central module in `REQUIRED_MINIMUM` (`.dagger/src/ci/fleet_policy.py`):
+An exact pin is not enough on its own: a repository can stay pinned below a fix it must have, and
+nobody notices. So there is one oldest commit that it may pin, the same for every shared module:
+`REQUIRED_MINIMUM` in `.dagger/src/ci/fleet_policy.py`.
 
-| Module | Floor | Why |
-| --- | --- | --- |
-| `portfolio-foundation` | `dd19871486588b1582e432b7bc1f2cfffb296340` | `greenMain` tolerates GitHub rerun `created_at` skew (#46); older pins can block a release. |
+| Oldest commit | Why |
+| --- | --- |
+| `03e7c5cb184e3b91fafa1ee65b87e4e0da3df185` | Before it, the audit in `python-package` passed over packages that it couldn't look up, and it accepted a `uv.lock` that was out of date (#109). |
 
-`cloudflare-pages` and `python-package` load `portfolio-foundation` from their own revision, so
-the foundation floor also applies to pins of those modules.
+The daily check follows a repository's `dagger.json` to every shared module it uses. For each
+commit it finds there, it asks GitHub `compare/<minimum>...<pin>` and `compare/<pin>...main` on
+`gainratio/ci`. Both must answer `ahead` or `identical`: the pin is at or after the minimum **and**
+on central `main`. Anything else (`behind`, `diverged`, no common history, or missing evidence) is
+a `pin-below-required-minimum` finding that fails the check. It doesn't look at a module that a
+workflow names itself, such as the one in a `publish.yml`.
 
-For every floored module revision in a consumer's resolved Dagger graph, the scanner asks
-GitHub `compare/<floor>...<pin>` and `compare/<pin>...main` on `gainratio/ci`. Both must answer
-`ahead` or `identical`: the pin is at or after the floor **and** on central `main`. Anything
-else (`behind`, `diverged`, no common history, or missing evidence) is a
-`pin-below-required-minimum` finding that fails the check.
-
-**When you ship a fix every consumer must run, raise the floor in the same PR.** Set the
-module's `REQUIRED_MINIMUM` entry to the fix commit, update the literal pinned in
-`.dagger/tests/test_fleet_minimum_pin.py`, and add a row above. Non-mandatory changes do not
-move the floor. After merge, the fleet scan names every consumer still below it, and each one
-needs a bump PR.
+**After you merge a fix that every repository must run, raise the minimum in a pull request of its
+own.** The same one can't do it, because a commit only gets its number when it is merged. First
+move the pin in every repository, or the daily check turns red for each one that is still below.
+Then change `REQUIRED_MINIMUM`, the literal in `.dagger/tests/test_fleet_minimum_pin.py` and the
+table above. Other changes don't move the minimum.
 
 This remote-pin rule applies to consumers. Central CI intentionally keeps its foundation as a
 local same-tree dependency so it validates the module bytes in the current commit; a remote

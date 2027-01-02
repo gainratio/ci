@@ -162,12 +162,10 @@ SECRET_REFERENCE: Final = re.compile(
     re.IGNORECASE,
 )
 DYNAMIC_SECRET_REFERENCE: Final = re.compile(r"secrets\s*\[\s*(?!['\"])")
-# Oldest central ci commit each central module may be pinned at. Raise a floor in the same PR
-# that ships a fix every consumer must run. cloudflare-pages and python-package embed
-# portfolio-foundation at their own revision, so the foundation floor covers them too.
-REQUIRED_MINIMUM: Final[Mapping[str, str]] = MappingProxyType(
-    {"portfolio-foundation": "dd19871486588b1582e432b7bc1f2cfffb296340"}
-)
+# The oldest ci commit at which a repository may pin any shared module. Raise it after merging a
+# fix that every repository must run. This one is the merge of #109: before it, the audit passed
+# over packages that it couldn't look up.
+REQUIRED_MINIMUM: Final = "03e7c5cb184e3b91fafa1ee65b87e4e0da3df185"
 DESCENDANT_STATUSES: Final = frozenset(("ahead", "identical"))
 APPROVED_PUBLISHER_MODULES: Final = frozenset(central_prefixes("modules/npm-publisher"))
 # dagger-for-github pastes every `with:` input except `module` (passed as INPUT_MODULE env)
@@ -2487,12 +2485,11 @@ def required_minimum_pins(configs: tuple[DaggerConfig, ...]) -> tuple[tuple[str,
 
 
 def floored_pin(config: DaggerConfig) -> tuple[str, str] | None:
-    """Return (floor, pin) for one exact allowed-owner central ci module config with a floor."""
+    """Return (floor, pin) for one exact allowed-owner central ci module config."""
     remote = parse_pinned_remote(config.identity)
     if remote is None or not is_central_remote(remote):
         return None
-    floor = REQUIRED_MINIMUM.get(remote[2].removeprefix("modules/"))
-    return None if floor is None else (floor, remote[3])
+    return REQUIRED_MINIMUM, remote[3]
 
 
 def validate_minimum_pins(
