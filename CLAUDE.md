@@ -9,7 +9,7 @@
 - `.dagger/src/ci/` — Central `ci` and `fleet` Dagger functions, GitHub API snapshot transport (`github_fleet.py`), policy engine (`fleet_policy.py`), uncovered-consumer discovery (`fleet_coverage.py`), and image-mirror verification.
 - `modules/portfolio-foundation/` — Exact source binding (`source`), full-history `gitleaks` and `actionlint` (`guard`), deterministic artifact envelopes (`envelope`, `verify-envelope`), `docs-only`, `green-main` / `green-main-decision`, and publisher lineage (`release-lineage`, `release-provenance`).
 - `modules/cloudflare-pages/` — Fail-closed Cloudflare Pages deployment, preflight, and live alias verification.
-- `modules/python-package/` — Frozen wheel/sdist candidate builder, tag/version identity verification, and locked dependency audit (no registry publishing credentials).
+- `modules/python-package/` — Wheel/sdist candidate builder, tag/version identity verification, and an audit of every locked dependency; a `uv.lock` that is out of date stops both (no registry publishing credentials).
 - `mirror/images.json` — Digest-pinned upstream-to-`ghcr.io/gainratio/mirror/...` container manifest.
 - `tests/dagger/` — Isolated Python and TypeScript consumer composition fixtures.
 

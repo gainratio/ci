@@ -164,9 +164,23 @@ or publisher input. It derives `vMAJOR.MINOR.PATCH` from the built wheel and sdi
 requires that exact public Git tag to resolve to the requested commit, and produces a Foundation
 envelope containing only `dist/` plus `metadata/python-candidate.json`.
 
-The build is dependency-frozen and backend-agnostic: the consumer locks its PEP 517 backend in a
-dependency group, the module installs that frozen graph without installing the project, and the
-build then runs without network-resolved isolation. For Hatchling, add this before `uv lock`:
+`dependency-audit` looks for known vulnerabilities in the dependencies, and every build runs the
+same audit first:
+
+- It asks PyPI about every package in `uv.lock`: also those that only Windows or another Python
+  version would install, and those that come from Git.
+- It fails on a package it can't ask about, and the log names that package. A library in a folder
+  of your own repository is one, because the lock file doesn't hold its version. An empty lock file
+  fails too.
+- It asks about `torch 2.15.0` when the lock file says `torch 2.15.0+cpu`. PyPI lists
+  vulnerabilities by public version and doesn't know PyTorch's CPU builds.
+- The audit and the build both refuse a `uv.lock` that no longer matches `pyproject.toml`. Run
+  `uv lock` and commit the result.
+
+The build works with any backend and uses only locked packages: the consumer locks its PEP 517
+backend in a dependency group, the module installs exactly what is locked without installing the
+project, and the build then runs without network-resolved isolation. For Hatchling, add this before
+`uv lock`:
 
 ```toml
 [dependency-groups]
@@ -175,7 +189,7 @@ build = ["hatchling==1.27.0"]
 
 Use the equivalent exact backend requirement for Flit, setuptools, or another backend. Merely
 declaring the backend under `[build-system].requires` is insufficient because that declaration
-does not place it in the frozen project environment.
+does not place it in the locked project environment.
 
 Candidate construction must name the exact successful Dagger run attempt that made the commit
 green. From a consumer module that exposes the same closed function, this manual proof fetches

@@ -14,6 +14,13 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
   passed before: `edge-reco` on 7 and 14 September and on 7 December, `privacy-core` on 14 September.
   Now the run that finished last decides. A run that was cancelled because the check started again,
   or because somebody pushed a newer commit, no longer turns the daily check red.
+- The dependency audit in `python-package` no longer says "No known vulnerabilities found" about
+  packages it never asked about. It used to accept a `uv.lock` that didn't match `pyproject.toml`,
+  and it passed over packages for another platform or Python version, packages from Git, and
+  PyTorch's CPU builds. Now a lock file that is out of date stops the audit and the build, every
+  locked package is asked about, and one that can't be looked up fails the audit by name. **This
+  turns a rule around:** a test used to demand `--frozen`, which accepts an old lock file; it now
+  demands `--locked`. The four users get this when they move their `python-package` pin.
 - Root Dagger reads are uncached. `ci`, `security`, `fleet`, `image-mirror`, and
   `image-mirror-verify` now set `cache="never"`, and live container commands carry a fresh
   per-call nonce, so a repeat call re-reads GitHub, vulnerability, or mirror evidence instead
