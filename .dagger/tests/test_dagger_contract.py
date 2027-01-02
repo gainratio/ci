@@ -292,7 +292,7 @@ def test_should_enforce_branch_coverage_over_central_composition() -> None:
 
     # When / Then
     assert coverage["branch"] is True
-    assert "src/ci/main.py" not in coverage["omit"]
+    assert "omit" not in coverage
     assert "--cov-branch" in tasks["test"]
     assert "branchrate" in tasks["gate"]
     assert "path.startswith('src/ci/')" in tasks["branchrate"]["shell"]

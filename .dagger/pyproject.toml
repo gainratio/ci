@@ -61,7 +61,6 @@ pythonpath = []
 
 [tool.coverage.run]
 branch = true
-omit = ["src/ci/fleet_cli.py"]
 
 [tool.poe.tasks]
 lint = { shell = "ruff check src tests && ruff format --check src tests" }

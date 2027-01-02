@@ -26,6 +26,9 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
   `|| true`, an `if` or `continue-on-error`. Each of these can keep a required check green when the
   tests fail or never run. No repository does this today. The rule covers release and publish jobs
   too.
+- Two tests now run the daily check's command and look at its exit code. Before, it could have
+  exited with 0 on every finding, and no test would have noticed. Its file, `fleet_cli.py`, now
+  counts in the coverage report, so no file of the central module is left out.
 - Root Dagger reads are uncached. `ci`, `security`, `fleet`, `image-mirror`, and
   `image-mirror-verify` now set `cache="never"`, and live container commands carry a fresh
   per-call nonce, so a repeat call re-reads GitHub, vulnerability, or mirror evidence instead
