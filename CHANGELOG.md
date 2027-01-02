@@ -21,6 +21,11 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
   locked package is asked about, and one that can't be looked up fails the audit by name. **This
   turns a rule around:** a test used to demand `--frozen`, which accepts an old lock file; it now
   demands `--locked`. The four users get this when they move their `python-package` pin.
+- The daily check now refuses a workflow whose Dagger step can't turn its job red. It used to accept
+  a step without arguments, where the action only installs Dagger and passes, and a step with
+  `|| true`, an `if` or `continue-on-error`. Each of these can keep a required check green when the
+  tests fail or never run. No repository does this today. The rule covers release and publish jobs
+  too.
 - Root Dagger reads are uncached. `ci`, `security`, `fleet`, `image-mirror`, and
   `image-mirror-verify` now set `cache="never"`, and live container commands carry a fresh
   per-call nonce, so a repeat call re-reads GitHub, vulnerability, or mirror evidence instead

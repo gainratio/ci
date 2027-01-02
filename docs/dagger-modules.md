@@ -756,6 +756,19 @@ open with this step. A publisher without it, or with it anywhere but first, is a
 `publisher-lineage` finding (`central lineage step required first`). Lineage has to run
 before the candidate bytes are downloaded, so nothing is trusted before the proof.
 
+## Steps that cannot fail
+
+`dagger-for-github` passes when Dagger had nothing to run, or never started. So in every job that
+calls Dagger, the daily check refuses:
+
+- a step that names no function (`dagger-verb`). Options alone aren't enough: for
+  `args: --repository="$GITHUB_REPOSITORY"`, Dagger runs nothing and passes;
+- an `if` or `continue-on-error` on the step (`dagger-cannot-fail`);
+- `;`, `&`, `|`, `--help` or `-h` in an input (`dagger-cannot-fail`). In `ci || true`, for
+  example, the second command replaces the result of the first;
+- any input besides `version`, `verb`, `module`, `args`, `call` and `check` (`dagger-cannot-fail`).
+  In a `workdir` that doesn't exist, for example, Dagger never starts.
+
 ## Release status
 
 All 10 `gainratio` consumer repositories (`agentic-context-service`, `agentic-saga`,

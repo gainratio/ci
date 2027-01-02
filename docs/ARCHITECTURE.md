@@ -175,7 +175,11 @@ For every consumer it requires:
 - every pinned central module is on `gainratio/ci` `main` and at or after its reviewed
   required-minimum floor ([details](dagger-modules.md#required-minimum-pins));
 - no `dagger-for-github` input pastes `${{ inputs.* }}`, `${{ github.event.* }}` or
-  `${{ github.head_ref }}` into the shell (`dagger-args-expression`); pass it through `env:`.
+  `${{ github.head_ref }}` into the shell (`dagger-args-expression`); pass it through `env:`;
+- a job turns red when its Dagger step fails. The step names the function it runs (`dagger-verb`),
+  and nothing in it can skip Dagger or hide its result, such as `if`, `continue-on-error` or
+  `|| true` (`dagger-cannot-fail`, [details](dagger-modules.md#steps-that-cannot-fail)). Whether
+  the function itself can fail is something the policy can't tell.
 
 GitGuardian is allowed only as a non-required advisory observer.
 

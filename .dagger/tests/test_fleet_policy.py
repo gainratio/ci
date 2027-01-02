@@ -840,19 +840,152 @@ def test_should_accept_check_or_call_input_when_dagger_action_owns_execution() -
     assert "dagger-verb" not in action_check_codes
 
 
-def test_should_accept_exact_remote_dagger_plan_before_official_pypi() -> None:
-    # Given Assay's source-free exact-SHA Dagger decision before official PyPI
+def _ingress_codes(old: str, new: str) -> tuple[str, ...]:
+    assert INGRESS.count(old) == 1
+    return _codes(_snapshot(INGRESS.replace(old, new)))
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    (
+        "",
+        '          args: " "\n',
+        "          args: --commit-sha=${{ github.sha }}\n",
+        "          call: --commit-sha=${{ github.sha }}\n",
+    ),
+    ids=("missing", "blank", "only options", "only options in call"),
+)
+def test_should_refuse_a_dagger_step_that_names_nothing_to_run(arguments: str) -> None:
+    # Given a required job whose Dagger step lost its arguments, or the function's name in them
+    codes = _ingress_codes("          args: ci --commit-sha=${{ github.sha }}\n", arguments)
+
+    # Then it is refused, because Dagger would run no function and pass
+    assert codes == ("dagger-verb",)
+
+
+def test_should_refuse_a_dagger_step_that_only_lists_its_functions() -> None:
+    # Given a required job whose Dagger step uses a verb that runs no function
+    codes = _ingress_codes("verb: call", "verb: functions")
+
+    # Then it is refused, because a list always passes
+    assert codes == ("dagger-verb",)
+
+
+@pytest.mark.parametrize(
+    ("setting", "code"),
+    (
+        ("if: ${{ false }}", "dagger-cannot-fail"),
+        ("if: github.event_name == 'pull_request'", "dagger-cannot-fail"),
+        ("continue-on-error: ${{ true }}", "dagger-cannot-fail"),
+        ("if: false", "workflow-schema"),
+        ("continue-on-error: true", "workflow-schema"),
+    ),
+)
+def test_should_refuse_a_dagger_step_that_github_may_skip_or_ignore(
+    setting: str, code: str
+) -> None:
+    # Given a required job whose Dagger step is skipped, or whose failure is ignored
+    step = f"      - uses: dagger/dagger-for-github@{DAGGER}\n"
+    codes = _ingress_codes(step, f"{step}        {setting}\n")
+
+    # Then the job could not turn red, so it is refused
+    assert codes == (code,)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    (
+        "args: ci || true",
+        "args: ci ; true",
+        "args: ci & true",
+        "args: ci | cat",
+        "args: ci ${{ '|| true' }}",
+        "args: ci ${{ '--help' }}",
+        'args: ci "--help"',
+        "args: ci --help",
+        "args: ci -h",
+        "call: ci || true",
+    ),
+)
+def test_should_refuse_arguments_that_hide_a_failure(arguments: str) -> None:
+    # Given a second shell command after the Dagger call, or a request for help instead of a run
+    codes = _ingress_codes("args: ci --commit-sha=${{ github.sha }}", arguments)
+
+    # Then the job would pass whatever Dagger says, so it is refused
+    assert codes == ("dagger-cannot-fail",)
+
+
+@pytest.mark.parametrize("setting", ("workdir: backend", 'dagger-flags: "--help"', "shell: ci"))
+def test_should_refuse_action_inputs_that_can_keep_dagger_from_running(setting: str) -> None:
+    # Given an input no repository uses: in a folder that is missing, Dagger never starts
+    codes = _ingress_codes("          verb: call\n", f"          verb: call\n          {setting}\n")
+
+    # Then it is refused, because the action would pass
+    assert codes == ("dagger-cannot-fail",)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    (
+        "fleet ${{ github.ref == 'refs/heads/main' && '--include-central' || '' }}",
+        'ci --repository="$GITHUB_REPOSITORY" --helper=x --with-h=1',
+        '--repository="$GITHUB_REPOSITORY" ci',
+        "${{ matrix.gate }} --commit-sha=${{ github.sha }}",
+    ),
+)
+def test_should_accept_arguments_that_only_look_like_a_hidden_failure(arguments: str) -> None:
+    # Given operators GitHub evaluates before the shell starts, flags that resemble --help, and
+    # functions named after an option or by an expression
+    codes = _ingress_codes("args: ci --commit-sha=${{ github.sha }}", f"args: {arguments}")
+
+    # Then the arguments are fine
+    assert codes == ()
+
+
+def test_should_refuse_a_release_whose_proof_of_origin_may_be_skipped() -> None:
+    # Given a publisher that ignores the result of the Dagger step that proves the candidate
+    step = f"      - uses: dagger/dagger-for-github@{DAGGER}\n"
+    bridge = PYPI_BRIDGE.replace(step, f"{step}        continue-on-error: ${{{{ true }}}}\n")
+
+    # Then it is refused, like any other Dagger step that can't fail its job
+    assert _codes(_snapshot(bridge)) == ("dagger-cannot-fail",)
+
+
+def test_should_not_call_main_green_when_github_skipped_the_required_job() -> None:
+    # Given a required job whose own condition kept it from running
+    skipped = CheckRun("Dagger", 15368, SHA, "skipped", LATER)
+
+    # When main is judged
+    codes = _codes(replace(_snapshot(INGRESS), check_runs=(skipped,)))
+
+    # Then a job that never ran is no proof
+    assert codes == ("main-integration",)
+
+
+def _planned_bridge(arguments: str) -> str:
+    """Return the PyPI bridge with a Dagger step that decides whether to publish."""
+    publish = f"      - uses: pypa/gh-action-pypi-publish@{PYPI}"
     plan = f"""      - uses: dagger/dagger-for-github@{DAGGER}
         with:
           version: "0.21.8"
           verb: call
           module: github.com/hseshadr/example@{HEAD_SHA}
-          args: pypi-required --candidate=release --expected-sha="$HEAD_SHA"
+          args: {arguments}
 """
-    bridge = PYPI_BRIDGE.replace(
-        f"      - uses: pypa/gh-action-pypi-publish@{PYPI}",
-        plan + f"      - uses: pypa/gh-action-pypi-publish@{PYPI}",
-    )
+    return PYPI_BRIDGE.replace(publish, plan + publish)
+
+
+def test_should_refuse_a_release_decision_that_runs_nothing() -> None:
+    # Given a publisher whose Dagger step lost the function that decides whether to publish
+    codes = _codes(_snapshot(_planned_bridge("--repository=example")))
+
+    # Then it is refused, because the release would pass without publishing anything
+    assert codes == ("dagger-verb",)
+
+
+def test_should_accept_exact_remote_dagger_plan_before_official_pypi() -> None:
+    # Given Assay's source-free exact-SHA Dagger decision before official PyPI
+    bridge = _planned_bridge('pypi-required --candidate=release --expected-sha="$HEAD_SHA"')
 
     # When the privileged bridge is evaluated
     codes = _codes(_snapshot(bridge))
