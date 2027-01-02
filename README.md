@@ -16,8 +16,7 @@ Actions starts Dagger, and Dagger does the rest, the same way it would on your l
 
 ## Try it
 
-You need Docker and Dagger 0.21.8
-([how to get that version](docs/GETTING_STARTED.md#1-prerequisites)). This searches the whole history
+You need Docker and [Dagger 0.21.8](docs/GETTING_STARTED.md#1-prerequisites). This searches the whole history
 of a public GitHub project for leaked passwords and keys, and checks its GitHub Actions files for
 mistakes.
 
@@ -37,11 +36,10 @@ It should end like this, with newer numbers:
 ```
 
 Above that you'll see `leaks found: 1` many times. That's the scanner testing itself on made-up
-passwords. Nothing is printed about GitHub Actions files that are fine.
+passwords.
 
 To check your own public project, put its name in the first line. It needs at least one file in
-`.github/workflows`, and no symbolic links. It checks those files first and stops at the first
-problem. If there is a leak, the command fails and says how many it found.
+`.github/workflows` and no symbolic links, and it checks those files first. If there is a leak, the command fails and says how many it found.
 [Gitleaks](https://github.com/gitleaks/gitleaks), the scanner it uses, can show you where they are.
 
 ## Use it in your own project

@@ -100,7 +100,7 @@ def test_should_open_with_who_it_is_for_in_words_anyone_knows() -> None:
 
     # Then it says what this is and who it is for, and nothing needs looking up
     assert title == "# gainratio/ci"
-    assert opening.startswith("The scripts our own projects share to check, build and release")
+    assert opening.startswith("The scripts GainRatio's projects share to check, build and release")
     assert f"{NUMBER_WORDS[len(repository_expectations(False))]} of our projects" in opening
     assert unexplained == []
 
