@@ -192,7 +192,7 @@ that passed when it was merged. The run that finished last decides: an earlier s
 for a later failure.
 
 - **Still running:** while the newest commit has no finished run, the daily check goes by the newest
-  older commit that has one, up to five commits back.
+  older commit that has one, up to 30 commits back.
 - **Cancelled:** a cancelled run is ignored once another takes its place, because the same check is
   running again or somebody pushed a newer commit. If nothing took its place, `main` isn't green.
 

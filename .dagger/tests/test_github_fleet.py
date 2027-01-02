@@ -1167,6 +1167,7 @@ def test_should_read_previous_main_when_check_is_absent_but_workflow_run_is_pend
 
 RUNNING: dict[str, object] = {"status": "in_progress", "conclusion": None, "completed_at": None}
 REPLACED: dict[str, object] = {"conclusion": "cancelled"}
+NEVER_STARTED: dict[str, object] = {"name": "CodeQL"}
 
 
 def _integration_codes(*older: dict[str, object]) -> list[str]:
@@ -1181,10 +1182,8 @@ def _integration_codes(*older: dict[str, object]) -> list[str]:
     return [item.code for item in findings if item.code in relevant]
 
 
-@pytest.mark.parametrize("unfinished", [REPLACED, RUNNING])
-def test_should_look_past_commits_whose_run_a_newer_push_cancelled_or_overtook(
-    unfinished: dict[str, object],
-) -> None:
+@pytest.mark.parametrize("unfinished", [REPLACED, RUNNING, NEVER_STARTED])
+def test_should_look_past_commits_without_a_finished_run(unfinished: dict[str, object]) -> None:
     # Given several pushes in a row: the newest still runs and no push in between finished
     # When / Then the last commit that did finish decides
     assert _integration_codes(unfinished, unfinished, {"conclusion": "success"}) == []
@@ -1193,13 +1192,30 @@ def test_should_look_past_commits_whose_run_a_newer_push_cancelled_or_overtook(
     ]
 
 
-@pytest.mark.parametrize(("replaced", "codes"), [(4, []), (5, ["main-integration"])])
-def test_should_read_back_at_most_five_commits_for_a_finished_one(
+@pytest.mark.parametrize(("replaced", "codes"), [(29, []), (30, ["main-integration"])])
+def test_should_read_back_at_most_30_commits_for_a_finished_run(
     replaced: int, codes: list[str]
 ) -> None:
     # Given this many pushes in a row, each cancelling the run before it, on a green commit
-    # When / Then the fifth commit back is the last one the reader asks about
+    # When / Then the 30th commit back is the last one the reader asks about
     assert _integration_codes(*[REPLACED] * replaced, {"conclusion": "success"}) == codes
+
+
+def test_should_read_back_until_every_required_check_has_a_result() -> None:
+    # Given two required checks that last finished on different commits
+    responses = _with_dagger_run(**RUNNING)
+    path = "repos/gainratio/example/branches/main/protection"
+    protection = json.loads(responses[path].body)
+    protection["required_status_checks"]["checks"].append({"context": "Audit", "app_id": 15368})
+    responses[path] = _json(protection)
+    responses.update(_older_main(SHA, PARENT, {"name": "Dagger"}))
+    responses.update(_older_main(PARENT, "e" * 40, {"name": "Audit"}))
+
+    # When the running exact main is read
+    snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
+
+    # Then both commits are read, and none before them
+    assert [main.sha for main in snapshot.previous_mains] == [PARENT, "e" * 40]
 
 
 def test_should_skip_previous_main_read_when_exact_main_is_complete() -> None:
