@@ -195,6 +195,7 @@ for a later failure.
   older commit that has one, up to 30 commits back.
 - **Cancelled:** a cancelled run is ignored once another takes its place, because the same check is
   running again or somebody pushed a newer commit. If nothing took its place, `main` isn't green.
+  That includes a job that never got a machine, which GitHub reports as cancelled too.
 
 Only required checks count. In `agentic-context-service`, `agentic-saga`, `almamesh`, `aml-filter`,
 `assay`, `edge-proc` and `edgeproc-core`, the weekly security audit is a check of its own that isn't
