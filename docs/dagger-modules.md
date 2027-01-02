@@ -1,16 +1,78 @@
-# Reusable Dagger modules
+# How to use the shared scripts
 
-**TL;DR:** Install each shared module at one exact central commit, pass source and credentials
-through typed Dagger boundaries, and let the module fail closed before deployment.
+This page shows how to add our build scripts to your own [Dagger](https://dagger.io) project, and how
+to use them to check code, build a Python package, publish a website and undo a bad release.
 
-A **Dagger lego** is a typed reusable Dagger module installed at an immutable commit SHA. The
-SHA is the trust boundary: reviewers approve exact module bytes, and every consumer runs those
-same bytes until it deliberately upgrades.
+Dagger calls a set of scripts a **module**. You install a module at one exact commit of this
+repository, and your build runs that code until you choose a newer commit. So someone can review the
+code once, and it can't change afterwards. Further down, a project that installs one of our modules is
+called a **consumer**.
+
+## See what a module can do
+
+You can ask a module what it offers without cloning or installing anything:
+
+```bash
+dagger -m github.com/gainratio/ci/modules/portfolio-foundation@0021330994f647c6440d3b0e434ec99534e6335d functions
+```
+
+```text
+Name                  Description
+docs-only             Return true only when base...head changes nothing but plain Markdown docs.
+envelope              Wrap a typed artifact with deterministic evidence.
+green-main            Resolve exact-green main evidence using a typed secret.
+green-main-decision   Deploy commit_sha only if it is main's exact-green HEAD; skip it if main moved on.
+guard                 Apply repository security checks to a bound source.
+release-lineage       Prove a release candidate run was built from main before anything publishes it.
+release-provenance    Prove lineage, then return npm's provenance context for the publish run.
+source                Bind a supplied workspace to a repository identity.
+verify-envelope       Revalidate and return only a closed envelope's artifact subtree.
+```
+
+You can also call a function straight away. This one asks whether the `Dagger` check passed on the
+latest commit of a project's `main` branch. AML-Filter asks the same thing before it publishes its
+website:
+
+```bash
+export GITHUB_TOKEN="$(gh auth token)"
+dagger -m github.com/gainratio/ci/modules/portfolio-foundation@0021330994f647c6440d3b0e434ec99534e6335d \
+  call green-main --github-token=env:GITHUB_TOKEN --repository=gainratio/aml-filter serialization
+```
+
+This is what it printed on 1 January 2027, shortened:
+
+```text
+{"app_id":15368,"branch":"main","check_completed_at":"2027-01-01T23:38:48Z","check_name":"Dagger", ...
+ "commit_sha":"0f4551fd6da2affe904779b4458b3dc423e4fb2b","repository":"gainratio/aml-filter", ...
+ "workflow_path":".github/workflows/dagger.yml","workflow_run_id":"53215013998", ...}
+```
+
+`commit_sha` was the latest commit on AML-Filter's `main` at that moment. If the check has failed or is
+still running, the call fails and prints no evidence.
+
+### What your project needs
+
+- **`source` and `guard`** work on any GitHub project. `guard` needs at least one workflow file in
+  `.github/workflows`. Both take an `--http-auth-header` secret for private projects.
+- **`docs-only`** works on any public GitHub project.
+- **`envelope` and `verify-envelope`** work on any folder of build output. You tell them which commit
+  and which build it came from.
+- **Everything that asks GitHub whether a build passed** expects a project set up like ours: a
+  workflow named `Dagger` in `.github/workflows/dagger.yml`, with a job also named `Dagger`, that runs
+  on every push to a branch named `main`. That covers `green-main`, `green-main-decision`, the
+  `candidate` function in `python-package`, and `deploy`, `preflight` and `verify` in
+  `cloudflare-pages`.
+- **`release-lineage` and `release-provenance`** also expect the workflows `release-candidate.yml` and
+  `publish.yml` ([Publisher lineage](#publisher-lineage)).
+
+On a Mac with an Apple chip, turn on Docker Desktop's Rosetta setting before you use
+`cloudflare-pages` or `python-package`. Their containers are built for Intel
+([details](GETTING_STARTED.md#1-prerequisites)).
 
 ## Quickstart
 
-Prerequisites: Git, Bash, Dagger 0.21.8, and an existing Dagger module in the consumer repository.
-After the guarded central release is merged, run this from the consumer module root:
+You need Git, Bash, Dagger 0.21.8, and a project that already has a Dagger module of its own. Run this
+in the folder that holds your `dagger.json`. It installs the newest version from our `main` branch:
 
 ```bash
 set -euo pipefail
@@ -103,7 +165,7 @@ requires that exact public Git tag to resolve to the requested commit, and produ
 envelope containing only `dist/` plus `metadata/python-candidate.json`.
 
 The build is dependency-frozen and backend-agnostic: the consumer locks its PEP 517 backend in a
-dependency group, the Lego installs that frozen graph without installing the project, and the
+dependency group, the module installs that frozen graph without installing the project, and the
 build then runs without network-resolved isolation. For Hatchling, add this before `uv lock`:
 
 ```toml
@@ -586,7 +648,7 @@ Do not prune or reset a shared engine, cache, image, container, or volume to sim
 
 ## Quality gates
 
-Run the root and both module contracts before proposing an upgrade:
+Run this repo's own checks and those of all three modules before proposing an upgrade:
 
 ```bash
 set -euo pipefail
