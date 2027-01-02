@@ -36,7 +36,7 @@ It should end like this, with newer numbers:
 ```
 
 Above that you'll see `leaks found: 1` many times. That's the scanner testing itself on made-up
-passwords. It doesn't mention GitHub Actions files that are fine.
+passwords. Nothing is printed about GitHub Actions files that are fine.
 
 To check your own public project, put its name in the first line. It needs at least one file in
 `.github/workflows`. If there is a leak, the command fails and says how many it found.
@@ -49,7 +49,7 @@ scripts from your own build code. They come in three sets, which Dagger calls mo
 
 | Module | What it does |
 |---|---|
-| `portfolio-foundation` | Scans for leaked passwords and unsafe workflows, and records which commit a build came from. |
+| `portfolio-foundation` | Scans for leaked passwords and workflow mistakes, and records which commit a build came from. |
 | `cloudflare-pages` | Publishes a website to Cloudflare Pages, then checks that the live site is the new version. |
 | `python-package` | Checks the dependencies and builds a Python package. |
 
