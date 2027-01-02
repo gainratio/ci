@@ -64,7 +64,7 @@ Only five workflows exist:
 | Workflow | Triggered by | Dagger function |
 |---|---|---|
 | `dagger.yml` | pull request, push to `main`, manual | `ci`, required `Dagger host engine` (host-only tier), and `fleet` after both required checks on a push to `main` |
-| `consumer-drift.yml` | push to `main`, daily, manual | `fleet` |
+| `consumer-drift.yml` | daily, manual | `fleet` |
 | `dagger-security.yml` | weekly, manual | `security` |
 | `image-mirror.yml` | pull request and push to `main` for mirror paths, weekly, manual | `image-mirror-verify` (pull request) / `image-mirror` (main) |
 | `module-canary.yml` | weekly, manual | `module-fixtures` |
@@ -166,19 +166,40 @@ For every consumer it requires:
   Actions app ID `15368`: `Dagger` for every consumer, plus `Dev-tool audit` for `aml-filter`,
   `Security evidence` and `Showcase UI` for `agentic-context-service`, and `Dagger host engine`
   for central `ci`;
-- every required check, including central `Dagger host engine`, succeeded on the exact current
-  `main` SHA;
+- the newest finished run of every required check, including central `Dagger host engine`,
+  succeeded on the exact current `main` SHA
+  ([when `main` counts as green](#when-main-counts-as-green));
 - managed CodeQL default setup is disabled;
 - no independent execution app controls the build or deploy path;
 - no live workflow executes a retired `gainratio/ci` reusable control;
 - every pinned central module is on `gainratio/ci` `main` and at or after its reviewed
   required-minimum floor ([details](dagger-modules.md#required-minimum-pins));
 - no `dagger-for-github` input pastes `${{ inputs.* }}`, `${{ github.event.* }}` or
-  `${{ github.head_ref }}` into the shell (`dagger-args-expression`); pass it through `env:`.
+  `${{ github.head_ref }}` into the shell (`dagger-args-expression`); pass it through `env:`;
+- a job turns red when its Dagger step fails. The step names the function it runs (`dagger-verb`),
+  and nothing in it can skip Dagger or hide its result, such as `if`, `continue-on-error` or
+  `|| true` (`dagger-cannot-fail`, [details](dagger-modules.md#steps-that-cannot-fail)). Whether
+  the function itself can fail is something the policy can't tell.
 
 GitGuardian is allowed only as a non-required advisory observer.
 
 The consumer list lives in `.dagger/src/ci/fleet.py`.
+
+### When `main` counts as green
+
+A check can run more than once on the same commit. A weekly run, for example, tests again a commit
+that passed when it was merged. The run that finished last decides: an earlier success never makes up
+for a later failure.
+
+- **Still running:** while the newest commit has no finished run, the daily check goes by the newest
+  older commit that has one, up to 30 commits back.
+- **Cancelled:** a cancelled run is ignored once another takes its place, because the same check is
+  running again or somebody pushed a newer commit. If nothing took its place, `main` isn't green.
+  That includes a job that never got a machine, which GitHub reports as cancelled too.
+
+Only required checks count. In `agentic-context-service`, `agentic-saga`, `almamesh`, `aml-filter`,
+`assay`, `edge-proc` and `edgeproc-core`, the weekly security audit is a check of its own that isn't
+required, so the daily check doesn't notice when it fails.
 
 ### Jobs that run outside Dagger
 

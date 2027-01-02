@@ -24,16 +24,39 @@ TWINE_VERSION: Final = "7.0.0"
 NONROOT_USER: Final = "65532:65532"
 BUILD_PATH: Final = "/work/venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 CLOSED_MODEL: Final = ConfigDict(extra="forbid", frozen=True, strict=True)
-EXPORT_COMMAND: Final = (
+LOCKED_EXPORT: Final = (
     "uv",
     "export",
-    "--frozen",
+    "--locked",
     "--all-extras",
     "--all-groups",
     "--no-emit-project",
+)
+# Written for edge-proc, which hands this file to a second audit in the returned container.
+REQUIREMENTS_COMMAND: Final = (
+    *LOCKED_EXPORT,
     "--no-hashes",
     "--output-file",
     "/work/requirements.txt",
+)
+# pip-audit passes over the packages in a requirements file that this platform would not install.
+# In a lock file it asks about all of them.
+EXPORT_COMMAND: Final = (
+    *LOCKED_EXPORT,
+    "--quiet",
+    "--format",
+    "pylock.toml",
+    "--output-file",
+    "/work/pylock.toml",
+)
+# PyPI lists vulnerabilities by public version, so torch 2.15.0+cpu is asked about as 2.15.0.
+# The backup suffix is for macOS, where sed needs one when the tests run this command.
+PUBLIC_VERSIONS_COMMAND: Final = (
+    "sed",
+    "-E",
+    "-i.bak",
+    r's/^(version = "[^+"]+)\+[^"]+"$/\1"/',
+    "/work/pylock.toml",
 )
 AUDIT_COMMAND: Final = (
     "uv",
@@ -42,15 +65,14 @@ AUDIT_COMMAND: Final = (
     "--from",
     f"pip-audit=={PIP_AUDIT_VERSION}",
     "pip-audit",
-    "-r",
-    "/work/requirements.txt",
-    "--disable-pip",
-    "--no-deps",
+    "--locked",
+    "--strict",
+    "/work",
 )
 SYNC_COMMAND: Final = (
     "uv",
     "sync",
-    "--frozen",
+    "--locked",
     "--all-extras",
     "--all-groups",
     "--no-install-project",
@@ -158,12 +180,13 @@ async def guarded_source(
 
 
 def dependency_audit_container(source: dagger.Directory) -> dagger.Container:
-    """Audit only the frozen exported dependency graph."""
-    return _base(source).with_exec(list(EXPORT_COMMAND)).with_exec(list(AUDIT_COMMAND))
+    """Ask about every locked package, and fail on a stale lock file or a skipped package."""
+    exported = _base(source).with_exec(list(REQUIREMENTS_COMMAND)).with_exec(list(EXPORT_COMMAND))
+    return exported.with_exec(list(PUBLIC_VERSIONS_COMMAND)).with_exec(list(AUDIT_COMMAND))
 
 
 def build_container(source: dagger.Directory) -> dagger.Container:
-    """Build in a non-root, secret-free, frozen project environment."""
+    """Build in a non-root, secret-free environment that holds exactly the locked packages."""
     cleanup = ["rm", "-f", "/work/dist/.gitignore"]
     result = _base(source).with_exec(list(SYNC_COMMAND)).with_exec(list(BUILD_COMMAND))
     return result.with_exec(cleanup)

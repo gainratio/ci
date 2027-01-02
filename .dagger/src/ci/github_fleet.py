@@ -6,18 +6,26 @@ import base64
 import http.client
 import posixpath
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from functools import partial
+from itertools import islice
 from types import TracebackType
 from typing import Final, Literal, Protocol, Self, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
 
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    AwareDatetime,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 from pydantic.dataclasses import dataclass as validated_dataclass
 
 from ci.fleet_policy import (
@@ -30,6 +38,7 @@ from ci.fleet_policy import (
     PendingCheck,
     PendingWorkflowRun,
     PinAncestry,
+    PreviousMain,
     Protection,
     RepositorySnapshot,
     RequiredCheck,
@@ -37,6 +46,7 @@ from ci.fleet_policy import (
     local_dependency_path,
     parse_pinned_remote,
     required_minimum_pins,
+    without_cancelled,
 )
 
 BOUNDARY_CONFIG: Final = ConfigDict(frozen=True, extra="ignore", strict=True)
@@ -58,6 +68,9 @@ RETRY_BASE_SECONDS: Final[float] = 0.5
 RETRY_MAX_SECONDS: Final[float] = 30.0
 CHECK_PAGE_SIZE: Final = 100
 WORKFLOW_RUN_PAGE_SIZE: Final = 100
+# The most older main commits to read while the newest is still being checked. Pushes in quick
+# succession replace each other's runs: in November 2026, 22 in a row had no result yet.
+PREVIOUS_MAIN_LIMIT: Final = 30
 # API reads only (pin ancestry compares). Pins under either allowed owner resolve to this one
 # repository, which now lives under the gainratio org.
 CENTRAL_REPOSITORY: Final = "repos/gainratio/ci"
@@ -313,7 +326,7 @@ class SnapshotParts:
     codeql: CodeqlPayload
     environments: tuple[DeploymentEnvironment, ...]
     repository_secrets: tuple[str, ...]
-    previous: PreviousMain
+    previous: tuple[PreviousMain, ...]
 
 
 @dataclass(frozen=True)
@@ -528,19 +541,23 @@ RunStatus = Literal["queued", "in_progress", "completed", "waiting", "requested"
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
 class CheckPayload:
-    """One exact-commit check run; only a completed run may carry a conclusion."""
+    """One exact-commit check run; a completed run says how and when it finished."""
 
     name: str
     head_sha: str
     status: RunStatus
     conclusion: str | None
+    completed_at: AwareDatetime | None
     app: AppPayload
 
     @model_validator(mode="after")
     def require_consistent_completion(self) -> Self:
-        """Reject a completed run without a conclusion, or an unfinished run with one."""
-        if (self.status == "completed") != (self.conclusion is not None):
+        """Reject a completed run without a conclusion and a time, or a conclusion before that."""
+        completed = self.status == "completed"
+        if completed != (self.conclusion is not None):
             raise ValueError(f"check status {self.status} contradicts its conclusion")
+        if completed and self.completed_at is None:
+            raise ValueError("completed check has no completion time")
         return self
 
 
@@ -557,14 +574,6 @@ class CommitParentsPayload:
 
     sha: str
     parents: tuple[ParentPayload, ...]
-
-
-@validated_dataclass(config=BOUNDARY_CONFIG)
-class PreviousMain:
-    """The most recent completed main evidence, read only while exact main runs."""
-
-    sha: str | None = None
-    runs: tuple[CheckRun, ...] = ()
 
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
@@ -667,7 +676,8 @@ def read_snapshot_parts(
     protection = read_protection(transport, base)
     checks = read_checks(transport, base, evidence.sha)
     workflow_runs = read_workflow_runs(transport, base, evidence.sha)
-    previous = read_previous_main(transport, base, evidence.sha, checks, workflow_runs)
+    settled = is_settled(checks, workflow_runs, evidence.sha)
+    previous = () if settled else read_previous_mains(transport, base, evidence.sha, protection)
     codeql = read_model(transport, f"{base}/code-scanning/default-setup", CodeqlPayload)
     environments = read_environments(transport, base)
     secrets = read_secret_names(transport, f"{base}/actions/secrets?per_page=100")
@@ -676,23 +686,31 @@ def read_snapshot_parts(
     )
 
 
-def read_previous_main(
-    transport: GitHubTransport,
-    base: str,
-    sha: str,
-    checks: CheckRunsPayload,
-    workflow_runs: WorkflowRunsPayload,
-) -> PreviousMain:
-    """Read first-parent checks when exact-main integration evidence is still settling."""
-    if all(item.status == "completed" for item in checks.check_runs) and not (
-        build_pending_workflow_runs(workflow_runs, sha)
+def is_settled(checks: CheckRunsPayload, workflow_runs: WorkflowRunsPayload, sha: str) -> bool:
+    """Return whether everything that GitHub started for exact main has finished."""
+    pending = build_pending_workflow_runs(workflow_runs, sha)
+    return not pending and all(item.status == "completed" for item in checks.check_runs)
+
+
+def read_previous_mains(
+    transport: GitHubTransport, base: str, sha: str, protection: Protection
+) -> tuple[PreviousMain, ...]:
+    """Read older main commits, newest first, until each required check has a result."""
+    older = older_mains(transport, base, sha, frozenset(protection.checks))
+    return tuple(islice(older, PREVIOUS_MAIN_LIMIT))
+
+
+def older_mains(
+    transport: GitHubTransport, base: str, sha: str, missing: frozenset[RequiredCheck]
+) -> Iterator[PreviousMain]:
+    """Yield first parents while one of these checks has no result on any of them."""
+    while missing and (
+        parents := read_model(transport, f"{base}/commits/{sha}", CommitParentsPayload).parents
     ):
-        return PreviousMain()
-    commit = read_model(transport, f"{base}/commits/{sha}", CommitParentsPayload)
-    if not commit.parents:
-        return PreviousMain()
-    parent = commit.parents[0].sha
-    return PreviousMain(parent, build_check_runs(read_checks(transport, base, parent)))
+        sha = parents[0].sha
+        runs = build_check_runs(read_checks(transport, base, sha))
+        yield PreviousMain(sha, runs)
+        missing -= {RequiredCheck(run.name, run.app_id) for run in without_cancelled(runs)}
 
 
 def read_model[T](transport: GitHubTransport, path: str, model: type[T]) -> T:
@@ -1115,8 +1133,7 @@ def create_snapshot(parts: SnapshotParts, projection: SnapshotProjection) -> Rep
         pin_ancestry=evidence.ancestry,
         pending_check_runs=build_pending_check_runs(parts.checks),
         pending_workflow_runs=build_pending_workflow_runs(parts.workflow_runs, evidence.sha),
-        previous_main_sha=parts.previous.sha,
-        previous_check_runs=parts.previous.runs,
+        previous_mains=parts.previous,
     )
 
 
@@ -1193,13 +1210,14 @@ def build_check_apps(checks: CheckRunsPayload) -> tuple[CheckApp, ...]:
 
 def to_check_run(payload: CheckPayload) -> CheckRun:
     """Preserve app and exact-commit identity for one check run."""
-    if payload.conclusion is None:
+    if payload.conclusion is None or payload.completed_at is None:
         raise ValueError("an in-progress check cannot become domain evidence")
     return CheckRun(
         name=payload.name,
         app_id=payload.app.id,
         head_sha=payload.head_sha,
         conclusion=payload.conclusion,
+        completed_at=payload.completed_at,
     )
 
 

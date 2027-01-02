@@ -9,6 +9,7 @@ import pytest
 
 from python_package.distribution_probe import inspect_directory
 from python_package.distributions import DistributionSet
+from python_package.runtime import SYNC_COMMAND
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -41,8 +42,7 @@ def test_should_build_and_verify_real_static_and_dynamic_packages(
 
 
 def _build_with_locked_backend(source: Path, output: Path) -> None:
-    sync = ("uv", "sync", "--frozen", "--all-extras", "--all-groups", "--no-install-project")
-    _run(sync, source)
+    _run(SYNC_COMMAND, source)
     environment = os.environ | {
         "PATH": f"{source / '.venv' / 'bin'}:{os.environ['PATH']}",
         "VIRTUAL_ENV": str(source / ".venv"),

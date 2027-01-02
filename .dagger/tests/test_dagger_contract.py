@@ -292,7 +292,7 @@ def test_should_enforce_branch_coverage_over_central_composition() -> None:
 
     # When / Then
     assert coverage["branch"] is True
-    assert "src/ci/main.py" not in coverage["omit"]
+    assert "omit" not in coverage
     assert "--cov-branch" in tasks["test"]
     assert "branchrate" in tasks["gate"]
     assert "path.startswith('src/ci/')" in tasks["branchrate"]["shell"]
@@ -457,6 +457,7 @@ def test_should_reject_unfinished_check_conversion() -> None:
         head_sha="a" * 40,
         status="in_progress",
         conclusion=None,
+        completed_at=None,
         app=AppPayload(1, "app"),
     )
 

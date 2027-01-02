@@ -163,11 +163,12 @@ def test_should_construct_fixed_nonroot_audit_and_build_graphs(
     runtime.build_container(source)
     commands = _commands(fake.events)
 
-    # Then only fixed frozen commands run, and the project build switches to non-root
-    assert any(command[:3] == ("uv", "export", "--frozen") for command in commands)
+    # Then no command accepts an out-of-date lock file, and the project build is non-root
+    assert all("--frozen" not in command for command in commands)
+    assert any(command[:3] == ("uv", "export", "--locked") for command in commands)
     assert any(command[:3] == ("uv", "tool", "run") for command in commands)
     assert any("pip-audit==2.10.0" in command for command in commands)
-    sync = next(command for command in commands if command[:3] == ("uv", "sync", "--frozen"))
+    sync = next(command for command in commands if command[:3] == ("uv", "sync", "--locked"))
     assert "--no-install-project" in sync
     build = next(command for command in commands if command[:2] == ("uv", "build"))
     assert "--no-sources" in build
@@ -181,6 +182,21 @@ def test_should_construct_fixed_nonroot_audit_and_build_graphs(
         for item in fake.events
     )
     assert all(item[0] != "secret" for item in fake.events)
+
+
+def test_should_leave_the_requirements_file_that_edge_proc_audits_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given a graph recorder
+    fake = FakeDag()
+    monkeypatch.setattr(runtime, "dag", cast(dagger.Client, fake))
+
+    # When the audit container is built
+    runtime.dependency_audit_container(cast(dagger.Directory, object()))
+
+    # Then the file edge-proc hands to a second audit is still written
+    output = ("--output-file", "/work/requirements.txt")
+    assert any(command[-2:] == output for command in _commands(fake.events))
 
 
 def test_should_compose_foundation_green_guard_and_exact_tag(

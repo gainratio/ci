@@ -16,7 +16,7 @@ from typing import Final, TypeIs
 
 import tree_sitter_typescript as ts_typescript
 import yaml
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import AwareDatetime, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.dataclasses import dataclass as validated_dataclass
 from tree_sitter import Language, Node, Parser
 
@@ -177,6 +177,16 @@ ATTACKER_EXPRESSION: Final = re.compile(
     r"(?:inputs\b|github\s*(?:\.\s*|\[\s*['\"])(?:event|head_ref)\b)",
     re.IGNORECASE | re.DOTALL,
 )
+# The Dagger inputs a workflow may set. The others can keep Dagger from running while the action
+# still passes: in a `workdir` that doesn't exist, for example, it never starts.
+DAGGER_INPUTS: Final = frozenset(("version", "verb", "module", "args", "call", "check"))
+# A second shell command can replace Dagger's exit code, as in `ci || true`. With --help, Dagger
+# prints its help, runs nothing and passes.
+HIDDEN_FAILURE: Final = re.compile(r"[;&|]|(?<![\w-])(?:--help|-h)(?![\w-])")
+# GitHub evaluates an expression before the shell starts, so its own && and || are harmless there.
+# A string in it still reaches the shell.
+EXPRESSION: Final = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
+EXPRESSION_STRING: Final = re.compile(r"'[^']*'")
 # The central, literal-SHA-pinned lineage proof a publisher runs before it trusts a
 # candidate (#49). Exact text: a hard-coded run id or SHA would prove a different run.
 LINEAGE_MODULE: Final = re.compile(
@@ -241,12 +251,21 @@ class CheckApp:
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
 class CheckRun:
-    """One exact-commit integration result."""
+    """One finished exact-commit integration result."""
 
     name: str
     app_id: int
     head_sha: str
     conclusion: str
+    completed_at: AwareDatetime
+
+
+@validated_dataclass(config=BOUNDARY_CONFIG)
+class PreviousMain:
+    """One older main commit and its finished checks."""
+
+    sha: str
+    runs: tuple[CheckRun, ...]
 
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
@@ -438,8 +457,7 @@ class RepositorySnapshot:
     pin_ancestry: tuple[PinAncestry, ...] = Field(default_factory=tuple)
     pending_check_runs: tuple[PendingCheck, ...] = Field(default_factory=tuple)
     pending_workflow_runs: tuple[PendingWorkflowRun, ...] = Field(default_factory=tuple)
-    previous_main_sha: str | None = None
-    previous_check_runs: tuple[CheckRun, ...] = Field(default_factory=tuple)
+    previous_mains: tuple[PreviousMain, ...] = Field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -1242,9 +1260,7 @@ def validate_host_engine_boundary(
 
 def host_engine_is_required(job: WorkflowJob) -> bool:
     """Reject job or step conditions that could skip the required tier."""
-    return job.if_ is None and all(
-        step.if_ is None and step.continue_on_error in (None, "false") for step in job.steps
-    )
+    return job.if_ is None and all(map(failure_counts, job.steps))
 
 
 def host_engine_invokes_runner(steps: tuple[WorkflowStep, ...]) -> bool:
@@ -1387,13 +1403,14 @@ def validate_ingress_shape(
     path: str, job: WorkflowJob, engine_version: str | None, repository: str
 ) -> tuple[PolicyFinding, ...]:
     """Dispatch a non-excepted job to its only accepted thin-ingress shape."""
-    common = validate_shell_steps(path, job.steps)
+    shell = validate_shell_steps(path, job.steps)
+    common = shell + validate_dagger_steps(path, job.steps, engine_version)
     names = tuple(map(action_name, job.steps))
     if UPLOAD_ACTION in names:
         return common + validate_candidate(path, job.steps)
     if DOWNLOAD_ACTION in names or scalar_text(job.permissions.get("id-token")) == "write":
         return common + validate_publisher(path, job, repository)
-    return common + validate_ingress(path, job.steps, engine_version)
+    return common + validate_ingress(path, job.steps)
 
 
 def validate_base_job(
@@ -1460,9 +1477,27 @@ def script_inputs_with_expressions(step: WorkflowStep) -> tuple[str, ...]:
     )
 
 
-def validate_ingress(
-    path: str, steps: tuple[WorkflowStep, ...], engine_version: str | None = None
-) -> tuple[PolicyFinding, ...]:
+def failure_hiders(step: WorkflowStep) -> tuple[str, ...]:
+    """Name the condition and every input that can hide a failure of this step."""
+    condition = () if failure_counts(step) else ("if or continue-on-error",)
+    return condition + tuple(
+        key
+        for key, value in sorted(step.with_.items())
+        if key not in DAGGER_INPUTS or HIDDEN_FAILURE.search(shell_text(scalar_text(value)))
+    )
+
+
+def failure_counts(step: WorkflowStep) -> bool:
+    """Return whether GitHub always runs the step and fails the job with it."""
+    return step.if_ is None and step.continue_on_error in (None, "false")
+
+
+def shell_text(value: str) -> str:
+    """Return what the shell gets to see, with each expression reduced to its strings."""
+    return EXPRESSION.sub(lambda match: " ".join(EXPRESSION_STRING.findall(match[0])), value)
+
+
+def validate_ingress(path: str, steps: tuple[WorkflowStep, ...]) -> tuple[PolicyFinding, ...]:
     """Accept exactly pinned checkout followed by a Dagger call."""
     names = tuple(map(action_name, steps))
     findings: list[PolicyFinding] = []
@@ -1470,7 +1505,6 @@ def validate_ingress(
         findings.append(finding("non-dagger-ingress", path, "expected checkout then Dagger"))
         return tuple(findings)
     findings.extend(validate_checkout(path, steps[0]))
-    findings.extend(validate_dagger(path, steps[1], engine_version))
     findings.extend(validate_ingress_module(path, steps[1]))
     return tuple(findings)
 
@@ -1495,6 +1529,18 @@ def validate_checkout(path: str, step: WorkflowStep) -> tuple[PolicyFinding, ...
     return (finding("checkout-credentials", path, "persist-credentials must be false"),)
 
 
+def validate_dagger_steps(
+    path: str, steps: tuple[WorkflowStep, ...], engine_version: str | None
+) -> tuple[PolicyFinding, ...]:
+    """Validate every Dagger call, also the ones around a release."""
+    return tuple(
+        item
+        for step in steps
+        if action_name(step) == DAGGER_ACTION
+        for item in validate_dagger(path, step, engine_version)
+    )
+
+
 def validate_dagger(
     path: str, step: WorkflowStep, engine_version: str | None = None
 ) -> tuple[PolicyFinding, ...]:
@@ -1503,7 +1549,11 @@ def validate_dagger(
     if engine_version is None and scalar_text(step.with_.get("version")) != ACTION_VERSION:
         findings.append(finding("dagger-version", path, "Dagger 0.21.8 required"))
     if not dagger_invocation_is_owned(step):
-        findings.append(finding("dagger-verb", path, "Dagger call/check input required"))
+        findings.append(finding("dagger-verb", path, "name the Dagger function to run"))
+    findings.extend(
+        finding("dagger-cannot-fail", path, f"{part} can hide a Dagger failure")
+        for part in failure_hiders(step)
+    )
     return tuple(findings)
 
 
@@ -1532,11 +1582,18 @@ def engine_action_versions_match(step: WorkflowStep, engine_version: str | None)
 
 
 def dagger_invocation_is_owned(step: WorkflowStep) -> bool:
-    """Accept the action's explicit call and check invocation encodings."""
-    verb = scalar_text(step.with_.get("verb"))
-    call = scalar_text(step.with_.get("call"))
-    check_input = scalar_text(step.with_.get("check"))
-    return verb in {"call", "check"} or bool(call) or bool(check_input)
+    """Accept a check, or a call that names its function. Others can pass without running one."""
+    verb, args, call, check = (
+        scalar_text(step.with_.get(key)) for key in ("verb", "args", "call", "check")
+    )
+    is_call = verb == "call" or bool(call)
+    return any((check, verb == "check", is_call and names_function(args or call)))
+
+
+def names_function(arguments: str) -> bool:
+    """Return whether any word isn't an option. An expression may hold the function's name."""
+    words = EXPRESSION.sub("$", arguments).split()
+    return any(not word.startswith("-") for word in words)
 
 
 def validate_candidate(path: str, steps: tuple[WorkflowStep, ...]) -> tuple[PolicyFinding, ...]:
@@ -2308,11 +2365,11 @@ def validate_integrations(
 ) -> tuple[PolicyFinding, ...]:
     """Require each protected context green from GitHub Actions on exact main.
 
-    When exact main has no completed check yet but a queued or in-progress check or
+    When exact main has no finished run yet but a queued or in-progress check or
     workflow run proves the integration is still settling, the context is judged on
-    the most recent completed main (the first parent). A completed non-success, an
-    empty run list, or a pending run with no green completed fallback is always a
-    finding.
+    the newest older commit with a finished run. A newest finished run that did not
+    succeed, an empty run list, or a pending run with no green older commit is
+    always a finding.
     """
     for context in expectation.required_contexts:
         if not integration_is_acceptable(snapshot, context):
@@ -2321,24 +2378,44 @@ def validate_integrations(
 
 
 def integration_is_acceptable(snapshot: RepositorySnapshot, context: str) -> bool:
-    """Return whether exact main is green, or running on top of a green completed main."""
-    completed = conclusions(snapshot.check_runs, context, snapshot.sha)
-    if completed:
-        return "success" in completed
-    if not (has_pending_integration(snapshot, context) or has_pending_workflow_run(snapshot)):
-        return False
-    return "success" in conclusions(
-        snapshot.previous_check_runs, context, snapshot.previous_main_sha
-    )
+    """Return whether exact main is green, or still running on top of a green older commit."""
+    running = has_pending_integration(snapshot, context)
+    exact = finished_runs(snapshot.check_runs, context, snapshot.sha)
+    exact = without_cancelled(exact) if running else exact
+    if exact or not (running or has_pending_workflow_run(snapshot)):
+        return newest_is_green(exact)
+    return newest_is_green(previous_runs(snapshot, context))
 
 
-def conclusions(runs: tuple[CheckRun, ...], context: str, sha: str | None) -> tuple[str, ...]:
-    """Return every completed app-bound conclusion for one context on one commit."""
-    return tuple(
-        run.conclusion
-        for run in runs
-        if (run.name, run.app_id, run.head_sha) == (context, APP_ID, sha)
+def previous_runs(snapshot: RepositorySnapshot, context: str) -> tuple[CheckRun, ...]:
+    """Return the runs of the newest older commit on which one context ran to its end."""
+    commits = (
+        without_cancelled(finished_runs(main.runs, context, main.sha))
+        for main in snapshot.previous_mains
     )
+    return next(filter(None, commits), ())
+
+
+def finished_runs(runs: tuple[CheckRun, ...], context: str, sha: str) -> tuple[CheckRun, ...]:
+    """Return every finished app-bound run of one context on one commit."""
+    identity = (context, APP_ID, sha)
+    return tuple(run for run in runs if (run.name, run.app_id, run.head_sha) == identity)
+
+
+def without_cancelled(runs: tuple[CheckRun, ...]) -> tuple[CheckRun, ...]:
+    """Drop cancelled runs, which say nothing once a rerun or a newer push replaces them."""
+    return tuple(run for run in runs if run.conclusion != "cancelled")
+
+
+def newest_is_green(runs: tuple[CheckRun, ...]) -> bool:
+    """Return whether the run that finished last succeeded; in a tie, a failure wins.
+
+    An earlier success must never hide a later failure of the same commit.
+    """
+    newest = max(
+        runs, key=lambda run: (run.completed_at, run.conclusion != "success"), default=None
+    )
+    return newest is not None and newest.conclusion == "success"
 
 
 def has_pending_integration(snapshot: RepositorySnapshot, context: str) -> bool:

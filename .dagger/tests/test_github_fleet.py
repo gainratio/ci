@@ -10,7 +10,13 @@ from urllib.request import Request
 import pytest
 
 from ci.fleet import expectation_for, scan_repository
-from ci.fleet_policy import CheckApp, PendingCheck, PendingWorkflowRun
+from ci.fleet_policy import (
+    CheckApp,
+    PendingCheck,
+    PendingWorkflowRun,
+    PreviousMain,
+    RepositoryExpectation,
+)
 from ci.github_fleet import (
     RETRY_ATTEMPTS,
     FleetAccessError,
@@ -22,6 +28,7 @@ from ci.github_fleet import (
 )
 
 SHA = "a" * 40
+FINISHED = "2026-09-07T12:00:00Z"
 PYTHON_LOCK = """
 version = 1
 
@@ -143,6 +150,7 @@ def _responses() -> dict[str, HttpResponse]:
                         "head_sha": SHA,
                         "status": "completed",
                         "conclusion": "success",
+                        "completed_at": FINISHED,
                         "app": {"id": 15368, "slug": "github-actions"},
                     },
                     {
@@ -150,6 +158,7 @@ def _responses() -> dict[str, HttpResponse]:
                         "head_sha": SHA,
                         "status": "completed",
                         "conclusion": "success",
+                        "completed_at": FINISHED,
                         "app": {"id": 123, "slug": "gitguardian"},
                     },
                 ],
@@ -316,6 +325,7 @@ def test_should_parse_in_progress_checks_without_treating_them_as_green() -> Non
             "head_sha": SHA,
             "status": "in_progress",
             "conclusion": None,
+            "completed_at": None,
             "app": {"id": 999, "slug": "untrusted-app"},
         }
     )
@@ -383,6 +393,7 @@ def _check_run(name: str, app_id: int, slug: str) -> dict[str, object]:
         "head_sha": SHA,
         "status": "completed",
         "conclusion": "success",
+        "completed_at": FINISHED,
         "app": {"id": app_id, "slug": slug},
     }
 
@@ -456,7 +467,7 @@ def test_should_read_every_workflow_run_page_before_judging_pending_evidence() -
 
     # Then the pending run from the final page is part of exact-main evidence
     assert snapshot.pending_workflow_runs == (PendingWorkflowRun(head_sha=SHA),)
-    assert snapshot.previous_main_sha == PARENT
+    assert _conclusions(snapshot.previous_mains) == [(PARENT, ["success"])]
 
 
 def test_should_fail_closed_when_workflow_run_count_changes_between_pages() -> None:
@@ -519,7 +530,7 @@ def test_should_ignore_pending_workflow_run_reported_for_another_commit() -> Non
 
     # Then the foreign run cannot defer the exact-main integration or trigger fallback
     assert snapshot.pending_workflow_runs == ()
-    assert snapshot.previous_main_sha is None
+    assert snapshot.previous_mains == ()
 
 
 def test_should_authenticate_exact_api_path_when_transport_reads_github() -> None:
@@ -1058,17 +1069,23 @@ WORKFLOW_RUNS_PATH = f"repos/gainratio/example/actions/runs?head_sha={SHA}&per_p
 
 
 def _previous_main(conclusion: str) -> dict[str, HttpResponse]:
-    run = {
-        "name": "Dagger",
-        "head_sha": PARENT,
-        "status": "completed",
-        "conclusion": conclusion,
-        "app": {"id": 15368, "slug": "github-actions"},
-    }
+    return _older_main(SHA, PARENT, {"conclusion": conclusion})
+
+
+def _older_main(newer: str, sha: str, fields: dict[str, object]) -> dict[str, HttpResponse]:
+    """Return GitHub's answers about the commit before `newer` and its one Dagger check."""
+    run = {**_check_run("Dagger", 15368, "github-actions"), "head_sha": sha, **fields}
+    base = "repos/gainratio/example/commits"
     return {
-        f"repos/gainratio/example/commits/{SHA}": _json({"sha": SHA, "parents": [{"sha": PARENT}]}),
-        PARENT_CHECKS_PATH: _json({"total_count": 1, "check_runs": [run]}),
+        f"{base}/{newer}": _json({"sha": newer, "parents": [{"sha": sha}]}),
+        f"{base}/{sha}/check-runs?per_page=100&page=1": _json(
+            {"total_count": 1, "check_runs": [run]}
+        ),
     }
+
+
+def _conclusions(mains: tuple[PreviousMain, ...]) -> list[tuple[str, list[str]]]:
+    return [(main.sha, [run.conclusion for run in main.runs]) for main in mains]
 
 
 def _with_dagger_run(**fields: object) -> dict[str, HttpResponse]:
@@ -1099,6 +1116,10 @@ MISSING = object()
         {"status": "completed", "conclusion": None},
         {"status": "in_progress", "conclusion": "success"},
         {"status": "queued", "conclusion": "failure"},
+        {"completed_at": None},
+        {"completed_at": MISSING},
+        {"completed_at": "last Monday"},
+        {"completed_at": "2026-09-07T12:00:00"},
     ],
 )
 def test_should_fail_closed_when_check_status_is_unknown_missing_or_contradictory(
@@ -1120,8 +1141,7 @@ def test_should_read_previous_main_checks_when_exact_main_is_running() -> None:
     snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
 
     # Then the most recent completed main (the first parent) is the fallback evidence
-    assert snapshot.previous_main_sha == PARENT
-    assert [run.conclusion for run in snapshot.previous_check_runs] == ["success"]
+    assert _conclusions(snapshot.previous_mains) == [(PARENT, ["success"])]
 
 
 def test_should_read_previous_main_when_check_is_absent_but_workflow_run_is_pending() -> None:
@@ -1142,8 +1162,60 @@ def test_should_read_previous_main_when_check_is_absent_but_workflow_run_is_pend
     # Then pending workflow evidence keeps the race settling and reads the green parent
     assert snapshot.pending_check_runs == ()
     assert snapshot.pending_workflow_runs == (PendingWorkflowRun(head_sha=SHA),)
-    assert snapshot.previous_main_sha == PARENT
-    assert [run.conclusion for run in snapshot.previous_check_runs] == ["success"]
+    assert _conclusions(snapshot.previous_mains) == [(PARENT, ["success"])]
+
+
+RUNNING: dict[str, object] = {"status": "in_progress", "conclusion": None, "completed_at": None}
+REPLACED: dict[str, object] = {"conclusion": "cancelled"}
+NEVER_STARTED: dict[str, object] = {"name": "CodeQL"}
+
+
+def _integration_codes(*older: dict[str, object]) -> list[str]:
+    """Scan a main whose newest commit still runs, on top of these older commits, newest first."""
+    responses = _with_dagger_run(**RUNNING)
+    commits = [SHA, *(f"{index:040x}" for index in range(1, len(older) + 1))]
+    for newer, sha, fields in zip(commits, commits[1:], older, strict=False):
+        responses.update(_older_main(newer, sha, fields))
+    expectation = RepositoryExpectation("example", ("Dagger",), True, True)
+    findings = scan_repository(FakeTransport(responses), expectation).findings
+    relevant = ("main-integration", "evidence-unreadable")
+    return [item.code for item in findings if item.code in relevant]
+
+
+@pytest.mark.parametrize("unfinished", [REPLACED, RUNNING, NEVER_STARTED])
+def test_should_look_past_commits_without_a_finished_run(unfinished: dict[str, object]) -> None:
+    # Given several pushes in a row: the newest still runs and no push in between finished
+    # When / Then the last commit that did finish decides
+    assert _integration_codes(unfinished, unfinished, {"conclusion": "success"}) == []
+    assert _integration_codes(unfinished, unfinished, {"conclusion": "failure"}) == [
+        "main-integration"
+    ]
+
+
+@pytest.mark.parametrize(("replaced", "codes"), [(29, []), (30, ["main-integration"])])
+def test_should_read_back_at_most_30_commits_for_a_finished_run(
+    replaced: int, codes: list[str]
+) -> None:
+    # Given this many pushes in a row, each cancelling the run before it, on a green commit
+    # When / Then the 30th commit back is the last one the reader asks about
+    assert _integration_codes(*[REPLACED] * replaced, {"conclusion": "success"}) == codes
+
+
+def test_should_read_back_until_every_required_check_has_a_result() -> None:
+    # Given two required checks that last finished on different commits
+    responses = _with_dagger_run(**RUNNING)
+    path = "repos/gainratio/example/branches/main/protection"
+    protection = json.loads(responses[path].body)
+    protection["required_status_checks"]["checks"].append({"context": "Audit", "app_id": 15368})
+    responses[path] = _json(protection)
+    responses.update(_older_main(SHA, PARENT, {"name": "Dagger"}))
+    responses.update(_older_main(PARENT, "e" * 40, {"name": "Audit"}))
+
+    # When the running exact main is read
+    snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
+
+    # Then both commits are read, and none before them
+    assert [main.sha for main in snapshot.previous_mains] == [PARENT, "e" * 40]
 
 
 def test_should_skip_previous_main_read_when_exact_main_is_complete() -> None:
@@ -1153,8 +1225,7 @@ def test_should_skip_previous_main_read_when_exact_main_is_complete() -> None:
 
     # Then no fallback evidence is read or invented
     assert snapshot.pending_workflow_runs == ()
-    assert snapshot.previous_main_sha is None
-    assert snapshot.previous_check_runs == ()
+    assert snapshot.previous_mains == ()
 
 
 def test_should_record_no_previous_main_for_a_root_commit() -> None:
@@ -1166,8 +1237,7 @@ def test_should_record_no_previous_main_for_a_root_commit() -> None:
     snapshot = read_repository(FakeTransport(responses), "gainratio", "example")
 
     # Then there is no completed fallback to lean on
-    assert snapshot.previous_main_sha is None
-    assert snapshot.previous_check_runs == ()
+    assert snapshot.previous_mains == ()
 
 
 @pytest.mark.parametrize(
