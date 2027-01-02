@@ -1,6 +1,6 @@
 # gainratio/ci
 
-The scripts our own projects share to check, build and release their code. We keep them public so
+The scripts GainRatio's projects share to check, build and release their code. We keep them public so
 you can see how our releases are made, and copy whatever is useful to you.
 
 Ten of our projects have to be scanned for leaked passwords, built and released. If each one had its
@@ -16,7 +16,8 @@ Actions starts Dagger, and Dagger does the rest, the same way it would on your l
 
 ## Try it
 
-You need Docker and [Dagger 0.21.8](https://docs.dagger.io/install). This searches the whole history
+You need Docker and Dagger 0.21.8
+([how to get that version](docs/GETTING_STARTED.md#1-prerequisites)). This searches the whole history
 of a public GitHub project for leaked passwords and keys, and checks its GitHub Actions files for
 mistakes.
 
@@ -39,7 +40,8 @@ Above that you'll see `leaks found: 1` many times. That's the scanner testing it
 passwords. Nothing is printed about GitHub Actions files that are fine.
 
 To check your own public project, put its name in the first line. It needs at least one file in
-`.github/workflows`. If there is a leak, the command fails and says how many it found.
+`.github/workflows`, and no symbolic links. It checks those files first and stops at the first
+problem. If there is a leak, the command fails and says how many it found.
 [Gitleaks](https://github.com/gitleaks/gitleaks), the scanner it uses, can show you where they are.
 
 ## Use it in your own project
@@ -75,8 +77,8 @@ project, plain GitHub Actions is simpler. If you only want the password scan, us
 - **It isn't made for everyone.** We wrote it for our own projects. It may change without warning,
   and we don't promise support.
 - **It doesn't run your tests.** Each project does that in its own build.
-- **It doesn't publish packages.** Each project uploads to PyPI or npm in its own step. This repo only
-  uploads copies of the container images our builds need, so a Docker Hub outage doesn't stop us.
+- **It doesn't publish packages.** Projects that publish packages do it in their own step. This repo
+  only uploads copies of the container images its scripts use, so they don't need Docker Hub.
 - **It has no version numbers.** Use a full 40-character commit, as above. The old `ci-v*` tags
   belong to scripts we have removed.
 
