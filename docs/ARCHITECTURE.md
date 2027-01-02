@@ -172,8 +172,8 @@ For every consumer it requires:
 - managed CodeQL default setup is disabled;
 - no independent execution app controls the build or deploy path;
 - no live workflow executes a retired `gainratio/ci` reusable control;
-- every pinned central module is on `gainratio/ci` `main` and at or after its reviewed
-  required-minimum floor ([details](dagger-modules.md#required-minimum-pins));
+- every pinned central module is on `gainratio/ci` `main` and at or after the one required
+  minimum ([details](dagger-modules.md#required-minimum-pins));
 - no `dagger-for-github` input pastes `${{ inputs.* }}`, `${{ github.event.* }}` or
   `${{ github.head_ref }}` into the shell (`dagger-args-expression`); pass it through `env:`;
 - a job turns red when its Dagger step fails. The step names the function it runs (`dagger-verb`),

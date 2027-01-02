@@ -46,7 +46,7 @@ PYPI = "5" * 40
 HEAD_SHA = "${{ github.event.workflow_run.head_sha }}"
 CURRENT_PINS = tuple(
     PinAncestry(
-        floor=REQUIRED_MINIMUM["portfolio-foundation"],
+        floor=REQUIRED_MINIMUM,
         pin=pin,
         floor_status="ahead",
         main_status="ahead",
@@ -2248,7 +2248,7 @@ def test_should_report_stale_foundation_pin_through_repository_contract() -> Non
     # Given an otherwise valid consumer whose foundation pin predates the required floor
     source = "github.com/hseshadr/ci/modules/portfolio-foundation@" + "b" * 40
     stale = PinAncestry(
-        floor=REQUIRED_MINIMUM["portfolio-foundation"],
+        floor=REQUIRED_MINIMUM,
         pin="b" * 40,
         floor_status="behind",
         main_status="ahead",

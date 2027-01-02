@@ -11,6 +11,7 @@ import pytest
 
 from ci.fleet import expectation_for, scan_repository
 from ci.fleet_policy import (
+    REQUIRED_MINIMUM,
     CheckApp,
     PendingCheck,
     PendingWorkflowRun,
@@ -1019,8 +1020,7 @@ def test_should_fail_closed_on_invalid_exact_dagger_metadata(
         read_repository(FakeTransport(responses), "gainratio", "example")
 
 
-FLOOR = "dd19871486588b1582e432b7bc1f2cfffb296340"
-COMPARE_FLOOR = f"repos/gainratio/ci/compare/{FLOOR}...{'b' * 40}?per_page=1"
+COMPARE_FLOOR = f"repos/gainratio/ci/compare/{REQUIRED_MINIMUM}...{'b' * 40}?per_page=1"
 COMPARE_MAIN = f"repos/gainratio/ci/compare/{'b' * 40}...main?per_page=1"
 
 
@@ -1035,7 +1035,7 @@ def test_should_read_floor_and_main_ancestry_for_floored_central_pin() -> None:
 
     # Then both comparisons are typed ancestry evidence for policy
     evidence = snapshot.pin_ancestry
-    assert [(item.floor, item.pin) for item in evidence] == [(FLOOR, "b" * 40)]
+    assert [(item.floor, item.pin) for item in evidence] == [(REQUIRED_MINIMUM, "b" * 40)]
     assert (evidence[0].floor_status, evidence[0].main_status) == ("behind", "ahead")
 
 
