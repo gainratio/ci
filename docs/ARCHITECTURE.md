@@ -64,7 +64,7 @@ Only five workflows exist:
 | Workflow | Triggered by | Dagger function |
 |---|---|---|
 | `dagger.yml` | pull request, push to `main`, manual | `ci`, required `Dagger host engine` (host-only tier), and `fleet` after both required checks on a push to `main` |
-| `consumer-drift.yml` | push to `main`, daily, manual | `fleet` |
+| `consumer-drift.yml` | daily, manual | `fleet` |
 | `dagger-security.yml` | weekly, manual | `security` |
 | `image-mirror.yml` | pull request and push to `main` for mirror paths, weekly, manual | `image-mirror-verify` (pull request) / `image-mirror` (main) |
 | `module-canary.yml` | weekly, manual | `module-fixtures` |
@@ -166,8 +166,9 @@ For every consumer it requires:
   Actions app ID `15368`: `Dagger` for every consumer, plus `Dev-tool audit` for `aml-filter`,
   `Security evidence` and `Showcase UI` for `agentic-context-service`, and `Dagger host engine`
   for central `ci`;
-- every required check, including central `Dagger host engine`, succeeded on the exact current
-  `main` SHA;
+- the newest finished run of every required check, including central `Dagger host engine`,
+  succeeded on the exact current `main` SHA
+  ([when `main` counts as green](#when-main-counts-as-green));
 - managed CodeQL default setup is disabled;
 - no independent execution app controls the build or deploy path;
 - no live workflow executes a retired `gainratio/ci` reusable control;
@@ -179,6 +180,21 @@ For every consumer it requires:
 GitGuardian is allowed only as a non-required advisory observer.
 
 The consumer list lives in `.dagger/src/ci/fleet.py`.
+
+### When `main` counts as green
+
+A check can run more than once on the same commit. A weekly run, for example, tests again a commit
+that passed when it was merged. The run that finished last decides: an earlier success never makes up
+for a later failure.
+
+- **Still running:** while the newest commit has no finished run, the daily check goes by the newest
+  older commit that has one, up to five commits back.
+- **Cancelled:** a cancelled run is ignored once another takes its place, because the same check is
+  running again or somebody pushed a newer commit. If nothing took its place, `main` isn't green.
+
+Only required checks count. In `agentic-context-service`, `agentic-saga`, `almamesh`, `aml-filter`,
+`assay`, `edge-proc` and `edgeproc-core`, the weekly security audit is a check of its own that isn't
+required, so the daily check doesn't notice when it fails.
 
 ### Jobs that run outside Dagger
 

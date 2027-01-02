@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from ci.fleet_policy import (
     PendingWorkflowRun,
     PinAncestry,
     PolicyFinding,
+    PreviousMain,
     Protection,
     RepositoryExpectation,
     RepositorySnapshot,
@@ -30,8 +32,12 @@ from ci.fleet_policy import (
     validate_repository,
     validate_workflow,
 )
+from ci.github_fleet import CheckRunsPayload, HttpResponse, build_check_runs, parse_model
 
+FIXTURES = Path(__file__).parent / "fixtures"
 SHA = "a" * 40
+EARLIER = datetime(2026, 9, 7, 12, tzinfo=UTC)
+LATER = datetime(2026, 9, 14, 12, tzinfo=UTC)
 ACTION = "1" * 40
 DAGGER = "27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77"
 UPLOAD = "3" * 40
@@ -225,7 +231,7 @@ def _snapshot(
         allow_deletions=False,
         checks=(RequiredCheck(context="Dagger", app_id=15368),),
     )
-    check = CheckRun(name="Dagger", app_id=15368, head_sha=SHA, conclusion="success")
+    check = CheckRun("Dagger", 15368, SHA, "success", EARLIER)
     sources = tuple(
         SourceFile(path=f".github/workflows/{index}.yml", text=text)
         for index, text in enumerate(workflows)
@@ -462,9 +468,7 @@ def test_should_reject_missing_or_wrong_branch_protection_integration() -> None:
             original.protection,
             checks=(RequiredCheck(context="Dagger", app_id=7),),
         ),
-        check_runs=(
-            CheckRun(name="Dagger", app_id=15368, head_sha="b" * 40, conclusion="success"),
-        ),
+        check_runs=(replace(original.check_runs[0], head_sha="b" * 40),),
     )
 
     # When authoritative protection and exact-main integration are evaluated
@@ -528,12 +532,13 @@ def test_should_reject_branch_protection_that_allows_deletions() -> None:
 
 
 PARENT = "c" * 40
-GREEN = CheckRun(name="Dagger", app_id=15368, head_sha=SHA, conclusion="success")
-RED = CheckRun(name="Dagger", app_id=15368, head_sha=SHA, conclusion="failure")
+GREEN = CheckRun("Dagger", 15368, SHA, "success", EARLIER)
+RED = replace(GREEN, conclusion="failure")
+CANCELLED = replace(GREEN, conclusion="cancelled")
 RUNNING = PendingCheck(name="Dagger", app_id=15368, head_sha=SHA)
 PENDING_WORKFLOW_RUN = PendingWorkflowRun(head_sha=SHA)
-PARENT_GREEN = CheckRun(name="Dagger", app_id=15368, head_sha=PARENT, conclusion="success")
-PARENT_RED = CheckRun(name="Dagger", app_id=15368, head_sha=PARENT, conclusion="failure")
+PARENT_GREEN = replace(GREEN, head_sha=PARENT)
+PARENT_RED = replace(RED, head_sha=PARENT)
 
 
 def _integration(
@@ -547,10 +552,96 @@ def _integration(
         check_runs=runs,
         pending_check_runs=pending,
         pending_workflow_runs=pending_workflow,
-        previous_main_sha=PARENT if previous else None,
-        previous_check_runs=previous,
+        previous_mains=(PreviousMain(PARENT, previous),) if previous else (),
     )
     return tuple(code for code in _codes(snapshot) if code == "main-integration")
+
+
+def _september_main(repository: str) -> RepositorySnapshot:
+    """Return the main commit whose weekly run failed on 14 September 2026, as GitHub told it."""
+    path = FIXTURES / f"{repository}-main-2026-09-14.check-runs.json"
+    response = HttpResponse(status=200, body=path.read_text(encoding="utf-8"))
+    runs = build_check_runs(parse_model(response, path.name, CheckRunsPayload))
+    return replace(_snapshot(INGRESS), sha=runs[0].head_sha, check_runs=runs)
+
+
+@pytest.mark.parametrize("repository", ["edge-reco", "privacy-core"])
+def test_should_report_failed_weekly_run_when_earlier_runs_of_that_commit_were_green(
+    repository: str,
+) -> None:
+    # Given GitHub's real answer: Dagger passed on this commit in August, then a weekly run failed
+    snapshot = _september_main(repository)
+
+    # When exact-main integration is evaluated
+    codes = _codes(snapshot)
+
+    # Then the earlier successes do not hide the newer failure
+    assert codes == ("main-integration",)
+
+
+def _newer(run: CheckRun) -> CheckRun:
+    return replace(run, completed_at=LATER)
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_should_judge_the_newest_finished_run_in_whatever_order_github_lists_them(
+    order: int,
+) -> None:
+    # Given one commit whose check ran twice, with two different results
+    went_red = (GREEN, _newer(RED))[::order]
+    went_green = (RED, _newer(GREEN))[::order]
+
+    # When / Then the run that finished last decides, for better and for worse
+    assert _integration(went_red, ()) == ("main-integration",)
+    assert _integration(went_green, ()) == ()
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_should_report_failure_when_two_runs_finished_in_the_same_second(order: int) -> None:
+    # Given GitHub's clock cannot tell which of two runs finished last
+    runs = (GREEN, RED)[::order]
+
+    # When / Then the failure counts
+    assert _integration(runs, ()) == ("main-integration",)
+
+
+def test_should_wait_when_a_newer_run_of_the_same_check_replaced_a_cancelled_one() -> None:
+    # Given a run on exact main was cancelled because the same check was started again
+    cancelled = _newer(CANCELLED)
+
+    # When / Then the cancelled run says nothing: the last real result still counts
+    assert _integration((GREEN, cancelled), (RUNNING,)) == ()
+    assert _integration((RED, cancelled), (RUNNING,), (PARENT_GREEN,)) == ("main-integration",)
+    # And without one, the green older commit does
+    assert _integration((cancelled,), (RUNNING,), (PARENT_GREEN,)) == ()
+
+
+def test_should_not_look_past_a_failure_because_another_check_was_cancelled_there() -> None:
+    # Given a running main, a parent where Dagger failed before a push cancelled the rest, and
+    # a green commit before that
+    cancelled = replace(PARENT_RED, name="UI", conclusion="cancelled")
+    older = replace(PARENT_GREEN, head_sha="d" * 40)
+    snapshot = replace(
+        _snapshot(INGRESS),
+        check_runs=(),
+        pending_check_runs=(RUNNING,),
+        previous_mains=(
+            PreviousMain(PARENT, (PARENT_RED, cancelled)),
+            PreviousMain(older.head_sha, (older,)),
+        ),
+    )
+
+    # When / Then the newest verdict on Dagger is that failure
+    assert _codes(snapshot) == ("main-integration",)
+
+
+def test_should_report_cancelled_run_that_nothing_replaced() -> None:
+    # Given the newest run on exact main was cancelled and the check was not started again
+    runs = (GREEN, _newer(CANCELLED))
+
+    # When / Then main has no verdict to lean on, even while another workflow runs there
+    assert _integration(runs, (), (PARENT_GREEN,)) == ("main-integration",)
+    assert _integration(runs, (), (PARENT_GREEN,), (PENDING_WORKFLOW_RUN,)) == ("main-integration",)
 
 
 def test_should_fall_back_to_green_previous_main_while_exact_main_runs() -> None:
@@ -652,10 +743,10 @@ def test_should_ignore_pending_checks_from_wrong_app_commit_or_context(
 @pytest.mark.parametrize(
     "previous",
     [
-        CheckRun(name="Dagger", app_id=7, head_sha=PARENT, conclusion="success"),
-        CheckRun(name="Dagger", app_id=15368, head_sha="d" * 40, conclusion="success"),
-        CheckRun(name="Other", app_id=15368, head_sha=PARENT, conclusion="success"),
-        CheckRun(name="Dagger", app_id=15368, head_sha=PARENT, conclusion="mystery"),
+        replace(PARENT_GREEN, app_id=7),
+        replace(PARENT_GREEN, head_sha="d" * 40),
+        replace(PARENT_GREEN, name="Other"),
+        replace(PARENT_GREEN, conclusion="mystery"),
     ],
 )
 def test_should_ignore_previous_main_evidence_that_is_not_a_green_protected_check(

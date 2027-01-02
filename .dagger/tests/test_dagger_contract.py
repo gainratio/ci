@@ -457,6 +457,7 @@ def test_should_reject_unfinished_check_conversion() -> None:
         head_sha="a" * 40,
         status="in_progress",
         conclusion=None,
+        completed_at=None,
         app=AppPayload(1, "app"),
     )
 

@@ -16,7 +16,7 @@ from typing import Final, TypeIs
 
 import tree_sitter_typescript as ts_typescript
 import yaml
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import AwareDatetime, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.dataclasses import dataclass as validated_dataclass
 from tree_sitter import Language, Node, Parser
 
@@ -241,12 +241,21 @@ class CheckApp:
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
 class CheckRun:
-    """One exact-commit integration result."""
+    """One finished exact-commit integration result."""
 
     name: str
     app_id: int
     head_sha: str
     conclusion: str
+    completed_at: AwareDatetime
+
+
+@validated_dataclass(config=BOUNDARY_CONFIG)
+class PreviousMain:
+    """One older main commit and its finished checks."""
+
+    sha: str
+    runs: tuple[CheckRun, ...]
 
 
 @validated_dataclass(config=BOUNDARY_CONFIG)
@@ -438,8 +447,7 @@ class RepositorySnapshot:
     pin_ancestry: tuple[PinAncestry, ...] = Field(default_factory=tuple)
     pending_check_runs: tuple[PendingCheck, ...] = Field(default_factory=tuple)
     pending_workflow_runs: tuple[PendingWorkflowRun, ...] = Field(default_factory=tuple)
-    previous_main_sha: str | None = None
-    previous_check_runs: tuple[CheckRun, ...] = Field(default_factory=tuple)
+    previous_mains: tuple[PreviousMain, ...] = Field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -2308,11 +2316,11 @@ def validate_integrations(
 ) -> tuple[PolicyFinding, ...]:
     """Require each protected context green from GitHub Actions on exact main.
 
-    When exact main has no completed check yet but a queued or in-progress check or
+    When exact main has no finished run yet but a queued or in-progress check or
     workflow run proves the integration is still settling, the context is judged on
-    the most recent completed main (the first parent). A completed non-success, an
-    empty run list, or a pending run with no green completed fallback is always a
-    finding.
+    the newest older commit with a finished run. A newest finished run that did not
+    succeed, an empty run list, or a pending run with no green older commit is
+    always a finding.
     """
     for context in expectation.required_contexts:
         if not integration_is_acceptable(snapshot, context):
@@ -2321,24 +2329,44 @@ def validate_integrations(
 
 
 def integration_is_acceptable(snapshot: RepositorySnapshot, context: str) -> bool:
-    """Return whether exact main is green, or running on top of a green completed main."""
-    completed = conclusions(snapshot.check_runs, context, snapshot.sha)
-    if completed:
-        return "success" in completed
-    if not (has_pending_integration(snapshot, context) or has_pending_workflow_run(snapshot)):
-        return False
-    return "success" in conclusions(
-        snapshot.previous_check_runs, context, snapshot.previous_main_sha
-    )
+    """Return whether exact main is green, or still running on top of a green older commit."""
+    running = has_pending_integration(snapshot, context)
+    exact = finished_runs(snapshot.check_runs, context, snapshot.sha)
+    exact = without_cancelled(exact) if running else exact
+    if exact or not (running or has_pending_workflow_run(snapshot)):
+        return newest_is_green(exact)
+    return newest_is_green(previous_runs(snapshot, context))
 
 
-def conclusions(runs: tuple[CheckRun, ...], context: str, sha: str | None) -> tuple[str, ...]:
-    """Return every completed app-bound conclusion for one context on one commit."""
-    return tuple(
-        run.conclusion
-        for run in runs
-        if (run.name, run.app_id, run.head_sha) == (context, APP_ID, sha)
+def previous_runs(snapshot: RepositorySnapshot, context: str) -> tuple[CheckRun, ...]:
+    """Return the runs of the newest older commit on which one context ran to its end."""
+    commits = (
+        without_cancelled(finished_runs(main.runs, context, main.sha))
+        for main in snapshot.previous_mains
     )
+    return next(filter(None, commits), ())
+
+
+def finished_runs(runs: tuple[CheckRun, ...], context: str, sha: str) -> tuple[CheckRun, ...]:
+    """Return every finished app-bound run of one context on one commit."""
+    identity = (context, APP_ID, sha)
+    return tuple(run for run in runs if (run.name, run.app_id, run.head_sha) == identity)
+
+
+def without_cancelled(runs: tuple[CheckRun, ...]) -> tuple[CheckRun, ...]:
+    """Drop cancelled runs, which say nothing once a rerun or a newer push replaces them."""
+    return tuple(run for run in runs if run.conclusion != "cancelled")
+
+
+def newest_is_green(runs: tuple[CheckRun, ...]) -> bool:
+    """Return whether the run that finished last succeeded; in a tie, a failure wins.
+
+    An earlier success must never hide a later failure of the same commit.
+    """
+    newest = max(
+        runs, key=lambda run: (run.completed_at, run.conclusion != "success"), default=None
+    )
+    return newest is not None and newest.conclusion == "success"
 
 
 def has_pending_integration(snapshot: RepositorySnapshot, context: str) -> bool:

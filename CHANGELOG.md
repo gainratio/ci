@@ -9,6 +9,11 @@ Dagger-only control plane: reusable Dagger modules (`portfolio-foundation`, `clo
 
 ### Fixed
 
+- The daily check no longer calls a red `main` green. One success on a commit used to hide every
+  later failure of it, so the daily check said nothing when a weekly run failed on a commit that had
+  passed before: `edge-reco` on 7 and 14 September and on 7 December, `privacy-core` on 14 September.
+  Now the run that finished last decides. A run that was cancelled because the check started again,
+  or because somebody pushed a newer commit, no longer turns the daily check red.
 - Root Dagger reads are uncached. `ci`, `security`, `fleet`, `image-mirror`, and
   `image-mirror-verify` now set `cache="never"`, and live container commands carry a fresh
   per-call nonce, so a repeat call re-reads GitHub, vulnerability, or mirror evidence instead
